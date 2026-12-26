@@ -1,0 +1,212 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useRouter, usePathname } from "next/navigation";
+import {
+  LogOut,
+  Menu,
+  Building2,
+  FileText,
+  Package,
+  FlaskConical,
+  ShieldCheck,
+  Barcode,
+  Lock,
+  Archive,
+  ChevronRight,
+} from "lucide-react";
+import { useAuth } from "@/components/auth-provider";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
+
+const navItems = [
+  { name: "Org & Regulatory Profile", href: "/dashboard/org-profile", icon: Building2 },
+  { name: "Spec & Method Master", href: "/dashboard/specs", icon: FileText },
+  { name: "Sample Inwarding & ULR", href: "/dashboard/samples", icon: Package },
+  { name: "Blind Testing Bench", href: "/dashboard/bench", icon: FlaskConical },
+  { name: "TM Review & E-Sign", href: "/dashboard/review", icon: ShieldCheck },
+  { name: "Statutory Portal & COA", href: "/dashboard/portal", icon: Barcode },
+  { name: "Archival & Audit Vault", href: "/dashboard/vault", icon: Archive },
+];
+
+export default function DashboardLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const { session, signOut, updateComplianceMode } = useAuth();
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  useEffect(() => {
+    if (!session) {
+      router.push("/login");
+    }
+  }, [session, router]);
+
+  if (!session) {
+    return null;
+  }
+
+  const complianceLabel =
+    session.organization?.compliance_mode === "NABL_FSSAI"
+      ? "NABL / FSSAI Mode"
+      : "Pharma CDSCO Schedule M Mode";
+
+  const complianceColor =
+    session.organization?.compliance_mode === "NABL_FSSAI"
+      ? "bg-[#0D9488]/10 text-[#0D9488] border-[#0D9488]/20"
+      : "bg-[#1e3a8a]/10 text-[#1e3a8a] border-[#1e3a8a]/20";
+
+  const roleColors: Record<string, string> = {
+    ADMIN: "bg-[#0D9488]/10 text-[#0D9488] border-[#0D9488]/20",
+    TECHNICAL_MANAGER: "bg-[#1e3a8a]/10 text-[#1e3a8a] border-[#1e3a8a]/20",
+    ANALYST: "bg-[#7c3aed]/10 text-[#7c3aed] border-[#7c3aed]/20",
+    QA_HEAD: "bg-[#b45309]/10 text-[#b45309] border-[#b45309]/20",
+  };
+
+  return (
+    <div className="flex h-screen bg-[#f8fafc]">
+      {/* Sidebar */}
+      <aside
+        className={cn(
+          "fixed inset-y-0 left-0 z-20 w-64 bg-white border-r border-[#e2e8f0] transition-all duration-300",
+          !sidebarOpen && "translate-x-[-100%]"
+        )}
+      >
+        <div className="flex h-16 items-center justify-between px-6 border-b border-[#e2e8f0]">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded bg-[#0D9488] flex items-center justify-center text-white">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <span className="font-semibold text-[#0f172a] tracking-tight">Compulsance</span>
+          </div>
+          <button
+            onClick={() => setSidebarOpen(false)}
+            className="md:hidden p-2 text-[#64748b] hover:text-[#0f172a]"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+        </div>
+
+        <nav className="mt-6 px-3 space-y-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = pathname === item.href;
+            return (
+              <a
+                key={item.href}
+                href={item.href}
+                className={cn(
+                  "flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors",
+                  isActive
+                    ? "bg-[#0D9488]/10 text-[#0D9488]"
+                    : "text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#0f172a]"
+                )}
+              >
+                <Icon className="w-4 h-4" />
+                {item.name}
+                <span className="ml-auto text-[10px] text-[#94a3b8]">
+                  <ChevronRight className="w-3 h-3" />
+                </span>
+              </a>
+            );
+          })}
+        </nav>
+
+        <div className="absolute bottom-0 left-0 right-0 p-4 border-t border-[#e2e8f0]">
+          <p className="text-xs text-[#64748b] text-center">
+            Steps 2–8: Coming Soon
+          </p>
+        </div>
+      </aside>
+
+      {/* Mobile overlay */}
+      {!sidebarOpen && (
+        <div
+          className="fixed inset-0 z-10 bg-black/50 md:hidden"
+          onClick={() => setSidebarOpen(true)}
+        />
+      )}
+
+      {/* Main content */}
+      <div className="flex-1 flex flex-col overflow-hidden">
+        {/* Header */}
+        <header className="flex h-16 items-center justify-between px-6 border-b border-[#e2e8f0] bg-white">
+          <div className="flex items-center gap-4">
+            <button
+              onClick={() => setSidebarOpen((prev) => !prev)}
+              className="p-2 md:hidden text-[#64748b] hover:text-[#0f172a]"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="hidden md:flex flex-col">
+              <span className="text-sm font-semibold text-[#0f172a]">
+                {session.organization?.name || "My Laboratory"}
+              </span>
+              <div className="flex items-center gap-2 mt-1">
+                <Badge
+                  className={cn(
+                    "px-2.5 py-0.5 rounded text-xs font-medium border",
+                    complianceColor
+                  )}
+                >
+                  {complianceLabel}
+                </Badge>
+                <button
+                  onClick={() => {
+                    const newMode =
+                      session.organization?.compliance_mode === "NABL_FSSAI"
+                        ? "PHARMA_CDSCO"
+                        : "NABL_FSSAI";
+                    updateComplianceMode(newMode);
+                  }}
+                  className="text-xs text-[#0D9488] hover:underline ml-1"
+                >
+                  Change
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4">
+            <div className="hidden md:flex flex-col items-end gap-1">
+              <span className="text-sm font-medium text-[#0f172a]">
+                {session.profile?.full_name || "User"}
+              </span>
+              <Badge
+                className={cn(
+                  "px-2 py-0.5 rounded text-xs font-medium border",
+                  roleColors[session.profile?.role || "ADMIN"]
+                )}
+              >
+                {session.profile?.role || "ADMIN"}
+              </Badge>
+            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" className="flex items-center gap-2 text-[#64748b] hover:text-[#0f172a]">
+                  <LogOut className="w-4 h-4" />
+                  <span className="hidden md:inline">Logout</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => signOut()}>
+                  Sign Out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </header>
+
+        {/* Page content */}
+        <main className="flex-1 overflow-y-auto p-6">
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}
