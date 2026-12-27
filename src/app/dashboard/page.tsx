@@ -65,12 +65,12 @@ export default function DashboardPage() {
         <div>
           <h1 className="text-2xl font-semibold text-[#0f172a]">Dashboard</h1>
           <p className="text-[#64748b] text-sm">
-            Welcome back, {session.profile?.full_name}. Here is your lab compliance overview.
+            Welcome back, {session?.profile?.full_name}. Here is your lab compliance overview.
           </p>
         </div>
         <div className="flex gap-2">
           <Badge variant="outline" className="px-3 py-1.5 text-sm">
-            {session.organization?.compliance_mode === "NABL_FSSAI"
+            {session?.organization?.compliance_mode === "NABL_FSSAI"
               ? "NABL / FSSAI Mode"
               : "Pharma CDSCO Schedule M Mode"}
           </Badge>
@@ -83,21 +83,22 @@ export default function DashboardPage() {
           return (
             <Card key={stat.title} className="border-[#e2e8f0]">
               <CardHeader className="flex flex-row items-center justify-between p-4">
-              <div>
-                <CardTitle className="text-sm font-medium text-[#64748b]">
-                  {stat.title}
-                </CardTitle>
-                <p className="text-xs text-[#94a3b8]">No change from last period</p>
-              </div>
-              <div className={cn("w-8 h-8 rounded-lg flex items-center justify-center", stat.color)}>
-                <StatIcon className="w-5 h-5" />
-              </div>
-            </CardHeader>
-            <CardContent className="p-4">
-              <div className="text-2xl font-bold text-[#0f172a]">{stat.value}</div>
-            </CardContent>
-          </Card>
-        ))}
+                <div>
+                  <CardTitle className="text-sm font-medium text-[#64748b]">
+                    {stat.title}
+                  </CardTitle>
+                  <p className="text-xs text-[#94a3b8]">No change from last period</p>
+                </div>
+                <div className={cn("w-8 h-8 rounded-lg flex items-center justify-center", stat.color)}>
+                  <StatIcon className="w-5 h-5" />
+                </div>
+              </CardHeader>
+              <CardContent className="p-4">
+                <div className="text-2xl font-bold text-[#0f172a]">{stat.value}</div>
+              </CardContent>
+            </Card>
+          );
+        })}
       </div>
 
       <div className="grid gap-6 md:grid-cols-3">
