@@ -87,8 +87,8 @@ export default function LoginPage() {
       toast.error(error);
       return;
     }
-    toast.success("Lab registered successfully. Please sign in.");
-    setActiveTab("signin");
+    toast.success("Lab registered successfully.");
+    router.push("/dashboard");
   };
 
   return (
