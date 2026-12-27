@@ -1,37 +1,315 @@
 "use client";
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ShieldCheck, Clock } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { useAuth } from "@/components/auth-provider";
+import { createBrowserClient } from "@supabase/ssr";
+import {
+  ShieldCheck,
+  Lock,
+  CheckCircle2,
+  AlertCircle,
+  KeyRound,
+  FileCheck2,
+} from "lucide-react";
 
-export default function ReviewPage() {
+type ReviewSample = {
+  id: string;
+  ulr_number: string | null;
+  blind_sample_code: string;
+  client_name: string;
+  sample_description: string;
+  batch_no: string | null;
+  is_accredited_report: boolean;
+  status: string;
+  report_hash: string | null;
+  approved_at: string | null;
+  test_results: {
+    id: string;
+    observed_value: number | null;
+    retest_value: number | null;
+    is_oos: boolean;
+    capa_notes: string | null;
+    spec_masters: {
+      parameter_name: string;
+      unit: string;
+      min_limit: number | null;
+      max_limit: number | null;
+      measurement_uncertainty: string | null;
+      test_method: string;
+    };
+  }[];
+};
+
+export default function TmReviewPage() {
+  const { session } = useAuth();
+  const supabase = createBrowserClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+  );
+
+  const orgId = session?.profile?.organization_id || session?.organization?.id;
+  const userId = session?.profile?.id;
+  const userRole = session?.profile?.role || "ANALYST";
+  const savedPin = session?.profile?.esign_pin_hash;
+
+  const [samples, setSamples] = useState<ReviewSample[]>([]);
+  const [pins, setPins] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(true);
+  const [signingId, setSigningId] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const loadReviewQueue = async () => {
+    if (!orgId) return;
+    setLoading(true);
+    const { data } = await supabase
+      .from("samples")
+      .select(
+        "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, test_results(id, observed_value, retest_value, is_oos, capa_notes, spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
+      )
+      .eq("organization_id", orgId)
+      .in("status", ["UNDER_REVIEW", "LOCKED"])
+      .order("created_at", { ascending: false });
+
+    if (data) setSamples(data as unknown as ReviewSample[]);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    loadReviewQueue();
+  }, [orgId]);
+
+  const computeSha256 = async (payload: string) => {
+    const encoder = new TextEncoder();
+    const data = encoder.encode(payload);
+    const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+    const hashArray = Array.from(new Uint8Array(hashBuffer));
+    return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+  };
+
+  const handleEsignApprove = async (sample: ReviewSample) => {
+    if (!orgId || !userId) return;
+    setMessage(null);
+
+    if (userRole !== "TECHNICAL_MANAGER" && userRole !== "ADMIN" && userRole !== "QA_HEAD") {
+      setMessage({
+        type: "error",
+        text: "RBAC Violation: Only Technical Manager, QA Head, or Admin can E-Sign reports.",
+      });
+      return;
+    }
+
+    const enteredPin = (pins[sample.id] || "").trim();
+    if (!savedPin) {
+      setMessage({
+        type: "error",
+        text: "No E-Sign PIN configured for your account. Set your 4-digit PIN in Step 2 (Org Profile) first.",
+      });
+      return;
+    }
+    if (enteredPin !== savedPin) {
+      setMessage({
+        type: "error",
+        text: "Invalid E-Sign PIN. Authentication failed under IT Act 2000 / 21 CFR Part 11 rules.",
+      });
+      return;
+    }
+
+    setSigningId(sample.id);
+    const approvedAt = new Date().toISOString();
+    const canonicalPayload = JSON.stringify({
+      sample_id: sample.id,
+      ulr: sample.ulr_number,
+      client: sample.client_name,
+      results: sample.test_results,
+      approved_by: userId,
+      approved_at: approvedAt,
+    });
+
+    const sha256Hash = await computeSha256(canonicalPayload);
+
+    const { error } = await supabase
+      .from("samples")
+      .update({
+        status: "LOCKED",
+        report_hash: sha256Hash,
+        approved_by: userId,
+        approved_at: approvedAt,
+      })
+      .eq("id", sample.id);
+
+    if (error) {
+      setMessage({ type: "error", text: error.message });
+    } else {
+      await supabase.from("audit_logs").insert({
+        organization_id: orgId,
+        user_id: userId,
+        table_name: "samples",
+        record_id: sample.id,
+        action: "ESIGN_LOCK",
+        new_value: { status: "LOCKED", report_hash: sha256Hash, approved_at: approvedAt },
+        reason_for_change: `Technical Manager E-Sign Approval & Cryptographic Lock (${sample.ulr_number || sample.blind_sample_code})`,
+      });
+
+      setMessage({
+        type: "success",
+        text: `Report cryptographically signed & LOCKED! SHA-256: ${sha256Hash.slice(0, 16)}...`,
+      });
+      loadReviewQueue();
+    }
+    setSigningId(null);
+  };
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="max-w-6xl mx-auto space-y-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
-          <h1 className="text-2xl font-semibold text-[#0f172a]">TM Review & E-Sign</h1>
-          <p className="text-[#64748b] text-sm">
-            Technical Manager review with password/PIN re-authentication.
+          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+            <ShieldCheck className="w-6 h-6 text-[#0D9488]" />
+            Technical Manager Review & E-Sign Lock
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Verify bench results, Measurement Uncertainty (MU), and CAPA records. Requires PIN re-auth to generate SHA-256 lock.
           </p>
         </div>
+        <span className="px-3 py-1 rounded-full text-xs font-semibold bg-teal-50 text-[#0D9488] border border-teal-200">
+          IT Act 2000 / 21 CFR Part 11 E-Sign Ready
+        </span>
       </div>
 
-      <Card className="border-[#e2e8f0]">
-        <CardHeader className="flex flex-row items-center justify-between p-4">
-          <CardTitle className="text-sm font-medium text-[#64748b]">Coming Soon</CardTitle>
-          <div className="flex items-center gap-2 text-xs text-[#94a3b8]">
-            <Clock className="w-3 h-3" /> Step 6 of 8
-          </div>
-        </CardHeader>
-        <CardContent className="p-8 text-center">
-          <div className="w-12 h-12 rounded-full bg-[#0D9488]/10 flex items-center justify-center text-[#0D9488] mx-auto mb-4">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
-          <h3 className="font-medium text-[#0f172a] mb-2">TM Review & E-Sign</h3>
-          <p className="text-[#64748b] text-sm mb-6">
-            TM reviews results. Approval requires password/PIN re-authentication (IT Act 2000).
-          </p>
-        </CardContent>
-      </Card>
+      {message && (
+        <div
+          className={`p-3.5 rounded-lg border flex items-center gap-2 text-sm ${
+            message.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-red-50 border-red-200 text-red-800"
+          }`}
+        >
+          {message.type === "success" ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
+          {message.text}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="p-8 text-center text-slate-500">Loading Technical Manager review queue...</div>
+      ) : samples.length === 0 ? (
+        <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-500 text-sm">
+          No reports awaiting review. Submit a completed sample from Step 5 (Blind Testing Bench) first!
+        </div>
+      ) : (
+        samples.map((sample) => {
+          const isLocked = sample.status === "LOCKED";
+          return (
+            <div key={sample.id} className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono text-base font-bold text-[#0D9488]">
+                      {sample.ulr_number || "NON-ACCREDITED REPORT"}
+                    </span>
+                    <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                      {sample.blind_sample_code}
+                    </span>
+                    <span
+                      className={`px-2.5 py-0.5 text-xs font-semibold rounded-full ${
+                        isLocked
+                          ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                          : "bg-amber-100 text-amber-800 border border-amber-200"
+                      }`}
+                    >
+                      {isLocked ? "LOCKED & E-SIGNED" : "PENDING TM APPROVAL"}
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-700 mt-1">
+                    Client: <span className="font-semibold">{sample.client_name}</span> • Matrix: {sample.sample_description}
+                  </p>
+                </div>
+
+                {!isLocked ? (
+                  <div className="flex items-center gap-2">
+                    <div className="relative">
+                      <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                      <input
+                        type="password"
+                        maxLength={6}
+                        placeholder="E-Sign PIN"
+                        value={pins[sample.id] || ""}
+                        onChange={(e) => setPins({ ...pins, [sample.id]: e.target.value })}
+                        className="w-32 pl-8 pr-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={signingId === sample.id}
+                      onClick={() => handleEsignApprove(sample)}
+                      className="inline-flex items-center gap-1.5 bg-[#0D9488] hover:bg-[#0f766e] text-white text-xs font-semibold px-4 py-2 rounded-lg"
+                    >
+                      <FileCheck2 className="w-4 h-4" />
+                      {signingId === sample.id ? "Signing..." : "E-Sign & Lock"}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-right">
+                    <div className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                      <Lock className="w-3.5 h-3.5" /> Immutable Record
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                      SHA-256: {sample.report_hash?.slice(0, 24)}...
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2 px-3 font-medium">Parameter</th>
+                      <th className="py-2 px-3 font-medium">Method</th>
+                      <th className="py-2 px-3 font-medium">Spec Limit</th>
+                      <th className="py-2 px-3 font-medium">Final Reading</th>
+                      <th className="py-2 px-3 font-medium">MU (±)</th>
+                      <th className="py-2 px-3 font-medium">QC / CAPA Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {sample.test_results.map((tr) => {
+                      const finalVal = tr.retest_value ?? tr.observed_value;
+                      return (
+                        <tr key={tr.id}>
+                          <td className="py-2.5 px-3 font-medium text-slate-900">
+                            {tr.spec_masters.parameter_name}
+                          </td>
+                          <td className="py-2.5 px-3 text-xs text-slate-600">{tr.spec_masters.test_method}</td>
+                          <td className="py-2.5 px-3 text-slate-600">
+                            {tr.spec_masters.min_limit ?? "—"} to {tr.spec_masters.max_limit ?? "—"}{" "}
+                            {tr.spec_masters.unit}
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold text-slate-900">
+                            {finalVal} {tr.spec_masters.unit}
+                          </td>
+                          <td className="py-2.5 px-3 text-xs text-slate-600">
+                            {tr.spec_masters.measurement_uncertainty || "—"}
+                          </td>
+                          <td className="py-2.5 px-3 text-xs">
+                            {tr.is_oos ? (
+                              <span className="text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                                OOS Resolved (CAPA: {tr.capa_notes})
+                              </span>
+                            ) : (
+                              <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
+                                Within Spec
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })
+      )}
     </div>
   );
 }

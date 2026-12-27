@@ -1,6 +1,5 @@
-import { createServerClient, type CookieOptions } from "@supabase/ssr";
+import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { cookies } from "next/headers";
 
 export async function middleware(request: NextRequest) {
   let response = NextResponse.next({
@@ -14,35 +13,30 @@ export async function middleware(request: NextRequest) {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
       cookies: {
-        get(name: string) {
-          return cookies().get(name)?.value;
+        getAll() {
+          return request.cookies.getAll();
         },
-        remove(name: string, options: CookieOptions) {
-          cookies().set(name, "", { ...options, maxAge: 0 });
-        },
-        set(name: string, value: string, options: CookieOptions) {
-          cookies().set(name, value, { ...options });
+        setAll(cookiesToSet) {
+          cookiesToSet.forEach(({ name, value }) =>
+            request.cookies.set(name, value)
+          );
+          response = NextResponse.next({
+            request,
+          });
+          cookiesToSet.forEach(({ name, value, options }) =>
+            response.cookies.set(name, value, options)
+          );
         },
       },
     }
   );
 
-  const { data: { session } } = await supabase.auth.getSession();
-
-  const isDashboard = request.nextUrl.pathname.startsWith("/dashboard");
-  const isLogin = request.nextUrl.pathname === "/login";
-
-  if (isDashboard && !session) {
-    return NextResponse.redirect(new URL("/login", request.url));
-  }
-
-  if (isLogin && session) {
-    return NextResponse.redirect(new URL("/dashboard", request.url));
-  }
-
+  await supabase.auth.getUser();
   return response;
 }
 
 export const config = {
-  matcher: ["/dashboard/:path*", "/login"],
+  matcher: [
+    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+  ],
 };

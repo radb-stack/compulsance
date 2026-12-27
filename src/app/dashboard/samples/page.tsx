@@ -1,37 +1,429 @@
 "use client";
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Package, Clock } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { useAuth } from "@/components/auth-provider";
+import { createBrowserClient } from "@supabase/ssr";
+import {
+  Package,
+  Plus,
+  CheckCircle2,
+  AlertCircle,
+  Split,
+  ShieldAlert,
+} from "lucide-react";
 
-export default function SamplesPage() {
+type SpecMaster = {
+  id: string;
+  standard_code: string;
+  parameter_name: string;
+  unit: string;
+  is_accredited: boolean;
+};
+
+type SampleRecord = {
+  id: string;
+  ulr_number: string | null;
+  blind_sample_code: string;
+  client_name: string;
+  sample_description: string;
+  batch_no: string | null;
+  tamper_seal_intact: boolean;
+  holding_time_valid: boolean;
+  is_accredited_report: boolean;
+  status: string;
+  created_at: string;
+};
+
+export default function SampleInwardingPage() {
+  const { session } = useAuth();
+  const supabase = createBrowserClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+  );
+
+  const orgId = session?.profile?.organization_id || session?.organization?.id;
+  const userId = session?.profile?.id;
+
+  const [specs, setSpecs] = useState<SpecMaster[]>([]);
+  const [samples, setSamples] = useState<SampleRecord[]>([]);
+  const [selectedSpecIds, setSelectedSpecIds] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const [form, setForm] = useState({
+    client_name: "",
+    client_address: "",
+    sample_description: "",
+    batch_no: "",
+    tamper_seal_intact: true,
+    holding_time_valid: true,
+  });
+
+  const loadData = async () => {
+    if (!orgId) return;
+    setLoading(true);
+    const [{ data: specList }, { data: sampleList }] = await Promise.all([
+      supabase
+        .from("spec_masters")
+        .select("id, standard_code, parameter_name, unit, is_accredited")
+        .eq("organization_id", orgId)
+        .order("parameter_name"),
+      supabase
+        .from("samples")
+        .select("*")
+        .eq("organization_id", orgId)
+        .order("created_at", { ascending: false }),
+    ]);
+    if (specList) setSpecs(specList as SpecMaster[]);
+    if (sampleList) setSamples(sampleList as SampleRecord[]);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    loadData();
+  }, [orgId]);
+
+  const toggleSpec = (id: string) => {
+    setSelectedSpecIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const generateUlr = (seqNumber: number) => {
+    const rawCert = session?.organization?.nabl_cert_no || "TC9876";
+    const cleanCert = rawCert.replace(/[^A-Za-z0-9]/g, "").toUpperCase().padEnd(7, "0").slice(0, 7);
+    const yr = new Date().getFullYear().toString().slice(-2);
+    const seq = String(seqNumber).padStart(8, "0");
+    return `${cleanCert}${yr}${seq}F`;
+  };
+
+  const handleRegisterSample = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orgId) return;
+    if (selectedSpecIds.length === 0) {
+      setMessage({ type: "error", text: "Please select at least one test parameter." });
+      return;
+    }
+
+    setSubmitting(true);
+    setMessage(null);
+
+    const chosenSpecs = specs.filter((s) => selectedSpecIds.includes(s.id));
+    const accreditedSpecs = chosenSpecs.filter((s) => s.is_accredited);
+    const nonAccreditedSpecs = chosenSpecs.filter((s) => !s.is_accredited);
+
+    const baseSeq = samples.length + 1;
+    const createdReports: string[] = [];
+
+    const createSubSample = async (
+      isAccredited: boolean,
+      testList: SpecMaster[],
+      offset: number
+    ) => {
+      const seqNum = baseSeq + offset;
+      const ulr = isAccredited ? generateUlr(seqNum) : null;
+      const blindCode = `BLD-${new Date().getFullYear().toString().slice(-2)}-${String(
+        1000 + seqNum
+      )}`;
+
+      const { data: insertedSample, error } = await supabase
+        .from("samples")
+        .insert({
+          organization_id: orgId,
+          ulr_number: ulr,
+          blind_sample_code: blindCode,
+          client_name: form.client_name.trim(),
+          client_address: form.client_address.trim() || null,
+          sample_description: form.sample_description.trim(),
+          batch_no: form.batch_no.trim() || null,
+          tamper_seal_intact: form.tamper_seal_intact,
+          holding_time_valid: form.holding_time_valid,
+          is_accredited_report: isAccredited,
+          status: "IN_TESTING",
+        })
+        .select()
+        .single();
+
+      if (error || !insertedSample) {
+        throw new Error(error?.message || "Failed to create sample record");
+      }
+
+      const resultRows = testList.map((t) => ({
+        organization_id: orgId,
+        sample_id: insertedSample.id,
+        spec_id: t.id,
+        status: "PENDING",
+      }));
+
+      await supabase.from("test_results").insert(resultRows);
+
+      await supabase.from("audit_logs").insert({
+        organization_id: orgId,
+        user_id: userId,
+        table_name: "samples",
+        record_id: insertedSample.id,
+        action: "INSERT",
+        new_value: { ulr, blindCode, isAccredited, tests: testList.length },
+        reason_for_change: `Sample inwarded (${isAccredited ? "NABL Accredited ULR" : "Non-Accredited"})`,
+      });
+
+      createdReports.push(
+        isAccredited ? `Accredited (${ulr} / ${blindCode})` : `Non-Accredited (${blindCode})`
+      );
+    };
+
+    try {
+      let offset = 0;
+      if (accreditedSpecs.length > 0) {
+        await createSubSample(true, accreditedSpecs, offset++);
+      }
+      if (nonAccreditedSpecs.length > 0) {
+        await createSubSample(false, nonAccreditedSpecs, offset++);
+      }
+
+      setForm({
+        client_name: "",
+        client_address: "",
+        sample_description: "",
+        batch_no: "",
+        tamper_seal_intact: true,
+        holding_time_valid: true,
+      });
+      setSelectedSpecIds([]);
+      setMessage({
+        type: "success",
+        text: `Sample registered & auto-routed: ${createdReports.join(" + ")}`,
+      });
+      loadData();
+    } catch (err: any) {
+      setMessage({ type: "error", text: err.message });
+    }
+    setSubmitting(false);
+  };
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="max-w-6xl mx-auto space-y-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
-          <h1 className="text-2xl font-semibold text-[#0f172a]">Sample Inwarding & ULR</h1>
-          <p className="text-[#64748b] text-sm">
-            Auto-generate sequential ULR and manage sample intake.
+          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+            <Package className="w-6 h-6 text-[#0D9488]" />
+            Sample Inwarding & ULR Engine
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Auto-generates sequential NABL ULRs, assigns Blind Bench IDs, and auto-splits Accredited vs. Non-Accredited tests.
           </p>
         </div>
       </div>
 
-      <Card className="border-[#e2e8f0]">
-        <CardHeader className="flex flex-row items-center justify-between p-4">
-          <CardTitle className="text-sm font-medium text-[#64748b]">Coming Soon</CardTitle>
-          <div className="flex items-center gap-2 text-xs text-[#94a3b8]">
-            <Clock className="w-3 h-3" /> Step 4 of 8
+      {message && (
+        <div
+          className={`p-3.5 rounded-lg border flex items-center gap-2 text-sm ${
+            message.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-red-50 border-red-200 text-red-800"
+          }`}
+        >
+          {message.type === "success" ? <CheckCircle2 className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}
+          {message.text}
+        </div>
+      )}
+
+      <form onSubmit={handleRegisterSample} className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-5">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h2 className="text-base font-semibold text-slate-800">New Sample Receipt & Custody Check</h2>
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0D9488] bg-teal-50 px-2.5 py-1 rounded-full">
+            <Split className="w-3.5 h-3.5" /> NABL Auto-Split Active
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Client / Manufacturer Name *</label>
+            <input
+              type="text"
+              placeholder="e.g., Kaveri Packaged Beverages Pvt Ltd"
+              value={form.client_name}
+              onChange={(e) => setForm({ ...form, client_name: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              required
+            />
           </div>
-        </CardHeader>
-        <CardContent className="p-8 text-center">
-          <div className="w-12 h-12 rounded-full bg-[#0D9488]/10 flex items-center justify-center text-[#0D9488] mx-auto mb-4">
-            <Package className="w-6 h-6" />
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Sample Description & Matrix *</label>
+            <input
+              type="text"
+              placeholder="e.g., Packaged Drinking Water (1L PET Bottle)"
+              value={form.sample_description}
+              onChange={(e) => setForm({ ...form, sample_description: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              required
+            />
           </div>
-          <h3 className="font-medium text-[#0f172a] mb-2">Sample Inwarding & ULR</h3>
-          <p className="text-[#64748b] text-sm mb-6">
-            Auto-generate sequential ULR (NABLTMYYSCXXXXX). Auto-split samples containing both Accredited and Non-Accredited tests.
-          </p>
-        </CardContent>
-      </Card>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Batch / Lot Number</label>
+            <input
+              type="text"
+              placeholder="e.g., B-2026-09A"
+              value={form.batch_no}
+              onChange={(e) => setForm({ ...form, batch_no: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Client Address</label>
+            <input
+              type="text"
+              placeholder="e.g., Peenya Industrial Area, Bengaluru"
+              value={form.client_address}
+              onChange={(e) => setForm({ ...form, client_address: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-6 pt-1">
+          <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.tamper_seal_intact}
+              onChange={(e) => setForm({ ...form, tamper_seal_intact: e.target.checked })}
+              className="rounded border-slate-300 text-[#0D9488]"
+            />
+            Tamper-Evident Seal Intact
+          </label>
+          <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.holding_time_valid}
+              onChange={(e) => setForm({ ...form, holding_time_valid: e.target.checked })}
+              className="rounded border-slate-300 text-[#0D9488]"
+            />
+            Within Statutory Holding Time
+          </label>
+          {(!form.tamper_seal_intact || !form.holding_time_valid) && (
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 bg-amber-50 px-2.5 py-1 rounded border border-amber-200">
+              <ShieldAlert className="w-3.5 h-3.5" /> Disclaimer will be flagged on COA
+            </span>
+          )}
+        </div>
+
+        <div className="space-y-2">
+          <label className="block text-xs font-semibold text-slate-700">
+            Select Test Parameters ({selectedSpecIds.length} selected)
+          </label>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {specs.map((spec) => {
+              const checked = selectedSpecIds.includes(spec.id);
+              return (
+                <div
+                  key={spec.id}
+                  onClick={() => toggleSpec(spec.id)}
+                  className={`p-3 rounded-lg border cursor-pointer flex items-center justify-between transition ${
+                    checked
+                      ? "border-[#0D9488] bg-teal-50/50"
+                      : "border-slate-200 hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => {}}
+                      className="rounded border-slate-300 text-[#0D9488]"
+                    />
+                    <div>
+                      <div className="text-sm font-medium text-slate-900">{spec.parameter_name}</div>
+                      <div className="text-xs text-slate-500">{spec.standard_code}</div>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 text-[11px] font-medium rounded-full ${
+                      spec.is_accredited
+                        ? "bg-teal-100 text-[#0D9488]"
+                        : "bg-amber-100 text-amber-800"
+                    }`}
+                  >
+                    {spec.is_accredited ? "Accredited" : "Non-Accredited"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          disabled={submitting}
+          className="inline-flex items-center gap-2 bg-[#0D9488] hover:bg-[#0f766e] text-white text-sm font-medium px-5 py-2.5 rounded-lg disabled:opacity-50"
+        >
+          <Plus className="w-4 h-4" />
+          {submitting ? "Generating ULR & Routing..." : "Inward Sample & Generate ULR"}
+        </button>
+      </form>
+
+      {/* Registered Samples & ULR Register */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
+        <h2 className="text-base font-semibold text-slate-800">
+          Inwarded Sample & ULR Register ({samples.length})
+        </h2>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+              <tr>
+                <th className="py-2.5 px-3 font-medium">ULR Number</th>
+                <th className="py-2.5 px-3 font-medium">Blind Bench ID</th>
+                <th className="py-2.5 px-3 font-medium">Client & Sample</th>
+                <th className="py-2.5 px-3 font-medium">Report Type</th>
+                <th className="py-2.5 px-3 font-medium">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loading ? (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-slate-400">
+                    Loading sample register...
+                  </td>
+                </tr>
+              ) : samples.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-slate-400">
+                    No samples inwarded yet. Register your first mixed sample above!
+                  </td>
+                </tr>
+              ) : (
+                samples.map((s) => (
+                  <tr key={s.id} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 px-3 font-mono text-xs font-semibold text-[#0D9488]">
+                      {s.ulr_number || "N/A (Non-ULR)"}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-xs text-slate-800">{s.blind_sample_code}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="font-medium text-slate-900">{s.client_name}</div>
+                      <div className="text-xs text-slate-500">{s.sample_description}</div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      {s.is_accredited_report ? (
+                        <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-teal-50 text-[#0D9488] border border-teal-200">
+                          NABL Accredited
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                          Non-Accredited
+                        </span>
+                                              )}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-slate-100 text-slate-700">
+                        {s.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   );
 }

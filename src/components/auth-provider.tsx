@@ -3,9 +3,8 @@
 import { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
 import type { Role, ComplianceMode, Organization, UserProfile, AuthSession } from "@/types/database";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { useInactivity } from "@/hooks/use-inactivity";
-import { usePathname } from "next/navigation";
 
 interface AuthContextType {
   session: AuthSession | null;
@@ -31,12 +30,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const supabase = createClient();
 
+  const loadSessionData = useCallback(
+    async (user: { id: string; email?: string | null }) => {
+      const { data: profile } = await supabase
+        .from("user_profiles")
+        .select("*, organizations(*)")
+        .eq("id", user.id)
+        .single();
+
+      if (profile) {
+        setSession({
+          user: { id: user.id, email: user.email ?? null },
+          organization: profile.organizations as Organization | null,
+          profile: profile as UserProfile,
+        });
+      } else {
+        setSession({
+          user: { id: user.id, email: user.email ?? null },
+          organization: null,
+          profile: null,
+        });
+      }
+    },
+    [supabase]
+  );
+
   useEffect(() => {
     let mounted = true;
 
     const init = async () => {
       const { data } = await supabase.auth.getSession();
-      if (data.session) {
+      if (data.session?.user) {
         await loadSessionData(data.session.user);
       }
       if (mounted) setLoading(false);
@@ -45,14 +69,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     init();
 
     const { data: authListener } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
-        if (event === "SIGNED_OUT" || event === "USER_DELETED") {
+      async (event, authSession) => {
+        if (event === "SIGNED_OUT") {
           setSession(null);
           router.push("/login");
           return;
         }
-        if (session?.user) {
-          await loadSessionData(session.user);
+        if (authSession?.user) {
+          await loadSessionData(authSession.user);
         } else {
           setSession(null);
         }
@@ -63,29 +87,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       mounted = false;
       authListener.subscription.unsubscribe();
     };
-  }, [supabase, router]);
-
-  const loadSessionData = async (user: { id: string; email: string | null }) => {
-    const { data: profile } = await supabase
-      .from("user_profiles")
-      .select("*, organizations(*)")
-      .eq("id", user.id)
-      .single();
-
-    if (profile) {
-      setSession({
-        user: { id: user.id, email: user.email },
-        organization: profile.organizations as Organization | null,
-        profile: profile as UserProfile,
-      });
-    } else {
-      setSession({
-        user: { id: user.id, email: user.email },
-        organization: null,
-        profile: null,
-      });
-    }
-  };
+  }, [supabase, router, loadSessionData]);
 
   const signIn = useCallback(
     async (email: string, password: string) => {
@@ -115,26 +117,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (error) return { error: error.message };
       if (!data.user) return { error: "Failed to create user" };
 
-      // Create organization
       const { error: orgError } = await supabase.from("organizations").insert({
         name: labName,
         compliance_mode: complianceMode,
         ulr_format: "16-char",
-        mftl_flag: false,
       });
 
       if (orgError) return { error: orgError.message };
 
-      // Fetch the created organization
       const { data: org } = await supabase
         .from("organizations")
         .select("*")
         .eq("name", labName)
+        .order("created_at", { ascending: false })
+        .limit(1)
         .single();
 
       if (!org) return { error: "Failed to fetch organization" };
 
-      // Create user profile
       const { error: profileError } = await supabase.from("user_profiles").insert({
         id: data.user.id,
         organization_id: org.id,
@@ -185,7 +185,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [supabase, session]
   );
 
-  // Inactivity auto-logout (15 minutes)
   useInactivity(
     () => {
       signOut();
@@ -195,19 +194,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     !!session
   );
 
-  if (loading) {
+  const isPublicRoute = pathname?.startsWith("/verify");
+
+  if (loading && !isPublicRoute) {
     return null;
   }
 
   return (
-    <AuthContext.Provider value={{
-      session,
-      loading,
-      signIn,
-      signUp,
-      signOut,
-      updateComplianceMode,
-    }}>
+    <AuthContext.Provider
+      value={{
+        session,
+        loading,
+        signIn,
+        signUp,
+        signOut,
+        updateComplianceMode,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

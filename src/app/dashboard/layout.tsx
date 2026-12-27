@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
+import Link from "next/link";
 import {
   LogOut,
   Menu,
@@ -11,14 +12,18 @@ import {
   FlaskConical,
   ShieldCheck,
   Barcode,
-  Lock,
   Archive,
   ChevronRight,
 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
 const navItems = [
@@ -78,12 +83,12 @@ export default function DashboardLayout({
         )}
       >
         <div className="flex h-16 items-center justify-between px-6 border-b border-[#e2e8f0]">
-          <div className="flex items-center gap-2">
+          <Link href="/dashboard" className="flex items-center gap-2">
             <div className="w-8 h-8 rounded bg-[#0D9488] flex items-center justify-center text-white">
               <Building2 className="w-5 h-5" />
             </div>
             <span className="font-semibold text-[#0f172a] tracking-tight">Compulsance</span>
-          </div>
+          </Link>
           <button
             onClick={() => setSidebarOpen(false)}
             className="md:hidden p-2 text-[#64748b] hover:text-[#0f172a]"
@@ -97,7 +102,7 @@ export default function DashboardLayout({
             const Icon = item.icon;
             const isActive = pathname === item.href;
             return (
-              <a
+              <Link
                 key={item.href}
                 href={item.href}
                 className={cn(
@@ -112,14 +117,14 @@ export default function DashboardLayout({
                 <span className="ml-auto text-[10px] text-[#94a3b8]">
                   <ChevronRight className="w-3 h-3" />
                 </span>
-              </a>
+              </Link>
             );
           })}
         </nav>
 
         <div className="absolute bottom-0 left-0 right-0 p-4 border-t border-[#e2e8f0]">
           <p className="text-xs text-[#64748b] text-center">
-            Steps 2–8: Coming Soon
+            Steps 2–8 Active Build
           </p>
         </div>
       </aside>
@@ -133,7 +138,7 @@ export default function DashboardLayout({
       )}
 
       {/* Main content */}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 flex flex-col overflow-hidden md:pl-64">
         {/* Header */}
         <header className="flex h-16 items-center justify-between px-6 border-b border-[#e2e8f0] bg-white">
           <div className="flex items-center gap-4">

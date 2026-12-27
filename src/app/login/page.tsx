@@ -208,7 +208,7 @@ export default function LoginPage() {
                       variant="outline"
                       className={cn(
                         "w-full text-sm",
-                        registerForm.formState.values.complianceMode === "NABL_FSSAI"
+                        registerForm.watch("complianceMode") === "NABL_FSSAI"
                           ? "bg-[#0D9488] text-white border-[#0D9488]"
                           : "text-[#64748b] border-[#e2e8f0] hover:text-[#0f172a]"
                       )}
@@ -222,7 +222,7 @@ export default function LoginPage() {
                       variant="outline"
                       className={cn(
                         "w-full text-sm",
-                        registerForm.formState.values.complianceMode === "PHARMA_CDSCO"
+                        registerForm.watch("complianceMode") === "PHARMA_CDSCO"
                           ? "bg-[#0D9488] text-white border-[#0D9488]"
                           : "text-[#64748b] border-[#e2e8f0] hover:text-[#0f172a]"
                       )}

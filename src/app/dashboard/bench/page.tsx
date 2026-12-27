@@ -1,37 +1,410 @@
 "use client";
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { FlaskConical, Clock } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { useAuth } from "@/components/auth-provider";
+import { createBrowserClient } from "@supabase/ssr";
+import {
+  FlaskConical,
+  AlertTriangle,
+  CheckCircle2,
+  Lock,
+  Send,
+  ShieldAlert,
+} from "lucide-react";
 
-export default function BenchPage() {
+type Instrument = {
+  id: string;
+  instrument_code: string;
+  name: string;
+  calibration_due_date: string;
+  status: string;
+};
+
+type BenchTestRow = {
+  id: string;
+  sample_id: string;
+  spec_id: string;
+  instrument_id: string | null;
+  observed_value: number | null;
+  is_oos: boolean;
+  capa_notes: string | null;
+  retest_value: number | null;
+  status: string;
+  samples: {
+    id: string;
+    blind_sample_code: string;
+    sample_description: string;
+    is_accredited_report: boolean;
+    status: string;
+  };
+  spec_masters: {
+    parameter_name: string;
+    unit: string;
+    min_limit: number | null;
+    max_limit: number | null;
+    test_method: string;
+  };
+};
+
+export default function BlindBenchPage() {
+  const { session } = useAuth();
+  const supabase = createBrowserClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+  );
+
+  const orgId = session?.profile?.organization_id || session?.organization?.id;
+  const userId = session?.profile?.id;
+
+  const [rows, setRows] = useState<BenchTestRow[]>([]);
+  const [instruments, setInstruments] = useState<Instrument[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const loadBench = async () => {
+    if (!orgId) return;
+    setLoading(true);
+    const [{ data: testData }, { data: instData }] = await Promise.all([
+      supabase
+        .from("test_results")
+        .select(
+          "id, sample_id, spec_id, instrument_id, observed_value, is_oos, capa_notes, retest_value, status, samples!inner(id, blind_sample_code, sample_description, is_accredited_report, status), spec_masters(parameter_name, unit, min_limit, max_limit, test_method)"
+        )
+        .eq("organization_id", orgId)
+        .in("samples.status", ["IN_TESTING", "OOS_CAPA"])
+        .order("id"),
+      supabase
+        .from("instruments")
+        .select("id, instrument_code, name, calibration_due_date, status")
+        .eq("organization_id", orgId),
+    ]);
+
+    if (testData) setRows(testData as unknown as BenchTestRow[]);
+    if (instData) setInstruments(instData as Instrument[]);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    loadBench();
+  }, [orgId]);
+
+  const isInstrumentExpired = (instId: string | null) => {
+    if (!instId) return false;
+    const inst = instruments.find((i) => i.id === instId);
+    if (!inst) return false;
+    return new Date(inst.calibration_due_date) < new Date() || inst.status === "OUT_OF_CALIBRATION";
+  };
+
+  const checkOutOfSpec = (val: number | null, min: number | null, max: number | null) => {
+    if (val === null || Number.isNaN(val)) return false;
+    if (min !== null && val < min) return true;
+    if (max !== null && val > max) return true;
+    return false;
+  };
+  const handleSaveResult = async (row: BenchTestRow) => {
+    if (!orgId) return;
+    setMessage(null);
+
+    if (!row.instrument_id) {
+      setMessage({ type: "error", text: "Select a calibrated instrument before recording result." });
+      return;
+    }
+    if (isInstrumentExpired(row.instrument_id)) {
+      setMessage({ type: "error", text: "BLOCKED: Selected instrument calibration is expired!" });
+      return;
+    }
+    if (row.observed_value === null || Number.isNaN(row.observed_value)) {
+      setMessage({ type: "error", text: "Enter a valid numeric test reading." });
+      return;
+    }
+
+    const oosTriggered = checkOutOfSpec(
+      row.observed_value,
+      row.spec_masters.min_limit,
+      row.spec_masters.max_limit
+    );
+
+    const capaResolved =
+      oosTriggered &&
+      row.capa_notes &&
+      row.capa_notes.trim().length > 3 &&
+      row.retest_value !== null &&
+      !Number.isNaN(row.retest_value);
+
+    const nextResultStatus = oosTriggered && !capaResolved ? "OOS_HOLD" : "COMPLETED";
+
+    const { error } = await supabase
+      .from("test_results")
+      .update({
+        instrument_id: row.instrument_id,
+        analyst_id: userId,
+        observed_value: row.observed_value,
+        is_oos: oosTriggered,
+        capa_notes: row.capa_notes || null,
+        retest_value: row.retest_value,
+        status: nextResultStatus,
+      })
+      .eq("id", row.id);
+
+    if (error) {
+      setMessage({ type: "error", text: error.message });
+      return;
+    }
+
+    if (nextResultStatus === "OOS_HOLD") {
+      await supabase.from("samples").update({ status: "OOS_CAPA" }).eq("id", row.sample_id);
+    }
+
+    await supabase.from("audit_logs").insert({
+      organization_id: orgId,
+      user_id: userId,
+      table_name: "test_results",
+      record_id: row.id,
+      action: "UPDATE",
+      new_value: {
+        observed_value: row.observed_value,
+        is_oos: oosTriggered,
+        retest_value: row.retest_value,
+        status: nextResultStatus,
+      },
+      reason_for_change: oosTriggered
+        ? `OOS Reading recorded (${row.observed_value}) — CAPA Loop triggered`
+        : `Bench test reading recorded (${row.observed_value})`,
+    });
+
+    setMessage({
+      type: oosTriggered && !capaResolved ? "error" : "success",
+      text:
+        oosTriggered && !capaResolved
+          ? `OOS ALERT: Reading ${row.observed_value} breaches spec limits! Complete CAPA & Retest below to unlock.`
+          : `Saved ${row.spec_masters.parameter_name} for ${row.samples.blind_sample_code}.`,
+    });
+    loadBench();
+  };
+
+  const handleSubmitSampleToTM = async (sampleId: string, blindCode: string) => {
+    if (!orgId) return;
+    const sampleRows = rows.filter((r) => r.sample_id === sampleId);
+    const hasUnfinished = sampleRows.some((r) => r.status !== "COMPLETED");
+    if (hasUnfinished) {
+      setMessage({
+        type: "error",
+        text: "All parameters must be COMPLETED (with any OOS CAPA resolved) before submitting to Technical Manager.",
+      });
+      return;
+    }
+
+    await supabase.from("samples").update({ status: "UNDER_REVIEW" }).eq("id", sampleId);
+    await supabase.from("audit_logs").insert({
+      organization_id: orgId,
+      user_id: userId,
+      table_name: "samples",
+      record_id: sampleId,
+      action: "UPDATE",
+      new_value: { status: "UNDER_REVIEW" },
+      reason_for_change: `Analyst submitted ${blindCode} for Technical Manager Review`,
+    });
+
+    setMessage({ type: "success", text: `${blindCode} locked on bench and sent to Technical Manager Review!` });
+    loadBench();
+  };
+  const groupedSampleIds = Array.from(new Set(rows.map((r) => r.sample_id)));
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="max-w-6xl mx-auto space-y-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-4">
         <div>
-          <h1 className="text-2xl font-semibold text-[#0f172a]">Blind Testing Bench</h1>
-          <p className="text-[#64748b] text-sm">
-            Blind sample testing with QC gates and instrument calibration checks.
+          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+            <FlaskConical className="w-6 h-6 text-[#0D9488]" />
+            Blind Testing Bench & QC Gates
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Client identity is strictly masked (Blind IDs only). Enforces instrument calibration and OOS/CAPA gates.
           </p>
         </div>
+        <span className="px-3 py-1 rounded-full text-xs font-semibold bg-purple-50 text-purple-700 border border-purple-200">
+          ISO 17025 Impartiality Mode: Client Hidden
+        </span>
       </div>
 
-      <Card className="border-[#e2e8f0]">
-        <CardHeader className="flex flex-row items-center justify-between p-4">
-          <CardTitle className="text-sm font-medium text-[#64748b]">Coming Soon</CardTitle>
-          <div className="flex items-center gap-2 text-xs text-[#94a3b8]">
-            <Clock className="w-3 h-3" /> Step 5 of 8
-          </div>
-        </CardHeader>
-        <CardContent className="p-8 text-center">
-          <div className="w-12 h-12 rounded-full bg-[#0D9488]/10 flex items-center justify-center text-[#0D9488] mx-auto mb-4">
-            <FlaskConical className="w-6 h-6" />
-          </div>
-          <h3 className="font-medium text-[#0f172a] mb-2">Blind Testing Bench</h3>
-          <p className="text-[#64748b] text-sm mb-6">
-            Hide client name/details from Analysts. Block result entry if instrument calibration is expired.
-          </p>
-        </CardContent>
-      </Card>
+      {message && (
+        <div
+          className={`p-3.5 rounded-lg border flex items-center gap-2 text-sm ${
+            message.type === "success"
+              ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+              : "bg-red-50 border-red-200 text-red-800"
+          }`}
+        >
+          {message.type === "success" ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+          {message.text}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="p-8 text-center text-slate-500">Loading active bench queue...</div>
+      ) : groupedSampleIds.length === 0 ? (
+        <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-500 text-sm">
+          No active samples on the testing bench. Inward a sample in Step 4 first!
+        </div>
+      ) : (
+        groupedSampleIds.map((sampleId) => {
+          const sampleRows = rows.filter((r) => r.sample_id === sampleId);
+          const sampleInfo = sampleRows[0].samples;
+
+          return (
+            <div key={sampleId} className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono text-base font-bold text-[#0D9488]">
+                      {sampleInfo.blind_sample_code}
+                    </span>
+                    <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-slate-100 text-slate-700">
+                      {sampleInfo.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Matrix: <span className="font-medium text-slate-700">{sampleInfo.sample_description}</span> • Client Name: <span className="italic text-slate-400">[REDACTED FOR ANALYST]</span>
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleSubmitSampleToTM(sampleId, sampleInfo.blind_sample_code)}
+                  className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium px-4 py-2 rounded-lg"
+                >
+                  <Send className="w-3.5 h-3.5" /> Submit to Technical Manager
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {sampleRows.map((row) => {
+                  const rowIdx = rows.findIndex((r) => r.id === row.id);
+                  const expired = isInstrumentExpired(row.instrument_id);
+                  const isOos = checkOutOfSpec(
+                    row.observed_value,
+                    row.spec_masters.min_limit,
+                    row.spec_masters.max_limit
+                  );
+
+                  return (
+                    <div key={row.id} className="p-4 rounded-lg border border-slate-200 bg-slate-50/50 space-y-3">
+                      <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+                        <div>
+                          <div className="text-xs text-slate-500">{row.spec_masters.test_method}</div>
+                          <div className="text-sm font-semibold text-slate-900">{row.spec_masters.parameter_name}</div>
+                          <div className="text-xs text-slate-600">
+                            Spec: {row.spec_masters.min_limit ?? "—"} to {row.spec_masters.max_limit ?? "—"} {row.spec_masters.unit}
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">Calibrated Instrument</label>
+                          <select
+                            value={row.instrument_id || ""}
+                            onChange={(e) => {
+                              const copy = [...rows];
+                              copy[rowIdx] = { ...row, instrument_id: e.target.value };
+                              setRows(copy);
+                            }}
+                            className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                          >
+                            <option value="">-- Select Equipment --</option>
+                            {instruments.map((inst) => (
+                              <option key={inst.id} value={inst.id}>
+                                {inst.instrument_code} - {inst.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-slate-700 mb-1">
+                            Observed Value ({row.spec_masters.unit})
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            value={row.observed_value ?? ""}
+                            onChange={(e) => {
+                              const val = e.target.value === "" ? null : Number(e.target.value);
+                              const copy = [...rows];
+                              copy[rowIdx] = { ...row, observed_value: val };
+                              setRows(copy);
+                            }}
+                            className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-sm bg-white"
+                          />
+                        </div>
+
+                        <div>
+                          <span
+                            className={`inline-block px-2.5 py-1 rounded text-xs font-semibold ${
+                              expired
+                                ? "bg-red-100 text-red-700"
+                                : isOos
+                                ? "bg-amber-100 text-amber-800"
+                                : row.status === "COMPLETED"
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-slate-200 text-slate-700"
+                            }`}
+                          >
+                            {expired ? "CALIBRATION EXPIRED" : isOos ? "OOS BREACH" : row.status}
+                          </span>
+                        </div>
+
+                        <div className="text-right">
+                          <button
+                            type="button"
+                            disabled={expired}
+                            onClick={() => handleSaveResult(row)}
+                            className="inline-flex items-center gap-1.5 bg-[#0D9488] hover:bg-[#0f766e] text-white text-xs font-medium px-3.5 py-2 rounded-lg disabled:bg-red-300 disabled:cursor-not-allowed"
+                          >
+                            {expired ? <Lock className="w-3.5 h-3.5" /> : null}
+                            {expired ? "Locked" : "Record"}
+                          </button>
+                        </div>
+                      </div>
+
+                      {isOos && (
+                        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 grid grid-cols-1 md:grid-cols-3 gap-3 items-center">
+                          <div className="text-xs text-amber-900 font-medium flex items-center gap-1.5">
+                            <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                            OOS / CAPA Required: Document root cause & retest reading
+                          </div>
+                          <input
+                            type="text"
+                            placeholder="CAPA Root-Cause Investigation Notes..."
+                            value={row.capa_notes || ""}
+                            onChange={(e) => {
+                              const copy = [...rows];
+                              copy[rowIdx] = { ...row, capa_notes: e.target.value };
+                              setRows(copy);
+                            }}
+                            className="rounded border border-amber-300 px-2.5 py-1.5 text-xs bg-white"
+                          />
+                          <input
+                            type="number"
+                            step="any"
+                            placeholder="Confirmed Retest Value"
+                            value={row.retest_value ?? ""}
+                            onChange={(e) => {
+                              const val = e.target.value === "" ? null : Number(e.target.value);
+                              const copy = [...rows];
+                              copy[rowIdx] = { ...row, retest_value: val };
+                              setRows(copy);
+                            }}
+                            className="rounded border border-amber-300 px-2.5 py-1.5 text-xs bg-white"
+                          />
+                        </div>
+                      )}
+                    </div>
+                                      );
+                })}
+              </div>
+            </div>
+          );
+        })
+      )}
     </div>
   );
 }
