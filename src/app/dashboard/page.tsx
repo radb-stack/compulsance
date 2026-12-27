@@ -78,9 +78,11 @@ export default function DashboardPage() {
       </div>
 
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        {statCards.map((stat) => (
-          <Card key={stat.title} className="border-[#e2e8f0]">
-            <CardHeader className="flex flex-row items-center justify-between p-4">
+        {statCards.map((stat) => {
+          const StatIcon = stat.icon;
+          return (
+            <Card key={stat.title} className="border-[#e2e8f0]">
+              <CardHeader className="flex flex-row items-center justify-between p-4">
               <div>
                 <CardTitle className="text-sm font-medium text-[#64748b]">
                   {stat.title}
@@ -88,7 +90,7 @@ export default function DashboardPage() {
                 <p className="text-xs text-[#94a3b8]">No change from last period</p>
               </div>
               <div className={cn("w-8 h-8 rounded-lg flex items-center justify-center", stat.color)}>
-                <stat.icon className="w-5 h-5" />
+                <StatIcon className="w-5 h-5" />
               </div>
             </CardHeader>
             <CardContent className="p-4">
