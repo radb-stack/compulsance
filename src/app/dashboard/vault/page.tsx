@@ -86,6 +86,27 @@ export default function VaultPage() {
     link.download = `ALCOA_Audit_Trail_${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
   };
+
+  const formatSnapshotBadges = (val: Record<string, unknown> | null | undefined) => {
+    if (!val || typeof val !== "object") return ["—"];
+    const badges: string[] = [];
+    if (val.status) badges.push("Status: " + String(val.status).replace(/_/g, " "));
+    if (val.observed_value !== undefined && val.observed_value !== null) badges.push("Reading: " + val.observed_value);
+    if (val.retest_value !== undefined && val.retest_value !== null) badges.push("Retest: " + val.retest_value);
+    if (typeof val.is_oos === "boolean") badges.push(val.is_oos ? "QC: Out of Spec" : "QC: Within Spec");
+    if (val.ulr) badges.push("ULR: " + val.ulr);
+    if (val.blindCode || val.blind_code) badges.push("Blind ID: " + (val.blindCode || val.blind_code));
+    if (val.imported_count) badges.push("Imported: " + val.imported_count + " Specs");
+    if (val.cleared_count) badges.push("Cleared: " + val.cleared_count + " Specs");
+    if (val.approved_at) badges.push("Signed: " + new Date(String(val.approved_at)).toLocaleDateString());
+    if (badges.length === 0) {
+      Object.entries(val).slice(0, 3).forEach(([k, v]) => {
+        if (v !== null && v !== undefined && typeof v !== "object") badges.push(k.replace(/_/g, " ") + ": " + v);
+      });
+    }
+    return badges.length > 0 ? badges : ["Recorded"];
+  };
+
   return (
     <div className="max-w-6xl mx-auto space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-4">
@@ -213,8 +234,14 @@ export default function VaultPage() {
                     <td className="py-2.5 px-3 font-medium text-slate-900">
                       {entry.reason_for_change || "—"}
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 max-w-xs truncate">
-                      {JSON.stringify(entry.new_value || {})}
+                    <td className="py-2.5 px-3">
+                      <div className="flex flex-wrap gap-1">
+                        {formatSnapshotBadges(entry.new_value).map((label, idx) => (
+                          <span key={idx} className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-medium">
+                            {label}
+                          </span>
+                        ))}
+                      </div>
                     </td>
                   </tr>
                 ))

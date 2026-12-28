@@ -68,6 +68,7 @@ export default function TmReviewPage() {
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [page, setPage] = useState(1);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const PAGE_SIZE = 20;
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -281,8 +282,10 @@ export default function TmReviewPage() {
             );
           }
           const isLocked = sample.status === "LOCKED";
+          const isExpanded = Boolean(expandedIds[sample.id]);
+          const oosCount = sample.test_results.filter((t) => t.is_oos).length;
           return (
-            <div key={sample.id} className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+            <div key={sample.id} className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
                   <div className="flex items-center gap-2.5">
@@ -302,8 +305,18 @@ export default function TmReviewPage() {
                       {isLocked ? "LOCKED & E-SIGNED" : "PENDING TM APPROVAL"}
                     </span>
                   </div>
-                  <p className="text-sm text-slate-700 mt-1">
-                    Client: <span className="font-semibold">{sample.client_name}</span> • Matrix: {sample.sample_description}
+                  <p className="text-xs text-slate-700 mt-1 flex flex-wrap items-center gap-2">
+                    <span>Client: <span className="font-semibold">{sample.client_name}</span></span>
+                    <span>• Matrix: {sample.sample_description}</span>
+                    <span>• <span className="font-semibold text-slate-900">{sample.test_results.length} Tests</span></span>
+                    {oosCount > 0 && <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-700">{oosCount} OOS</span>}
+                    <button
+                      type="button"
+                      onClick={() => setExpandedIds({ ...expandedIds, [sample.id]: !isExpanded })}
+                      className="ml-1 text-[#0D9488] hover:underline font-semibold"
+                    >
+                      {isExpanded ? "▲ Hide Test Results" : "▼ Inspect Test Results"}
+                    </button>
                   </p>
                 </div>
 
@@ -342,11 +355,10 @@ export default function TmReviewPage() {
                 )}
               </div>
 
-              <div className="overflow-x-auto">
+              {isExpanded && (<div className="overflow-x-auto pt-2">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                     <tr>
-                      <th className="py-2 px-3 font-medium">Parameter</th>
                       <th className="py-2 px-3 font-medium">Method</th>
                       <th className="py-2 px-3 font-medium">Spec Limit</th>
                       <th className="py-2 px-3 font-medium">Final Reading</th>
@@ -389,7 +401,7 @@ export default function TmReviewPage() {
                     })}
                   </tbody>
                 </table>
-              </div>
+              </div>)}
             </div>
           );
         })

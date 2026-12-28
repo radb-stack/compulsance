@@ -179,7 +179,80 @@ export default function BlindBenchPage() {
           ? `OOS ALERT: Reading ${row.observed_value} breaches spec limits! Complete CAPA & Retest below to unlock.`
           : `Saved ${row.spec_masters.parameter_name} for ${row.samples.blind_sample_code}.`,
     });
-    loadBench();
+    setRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, is_oos: oosTriggered, status: nextResultStatus } : r)));
+  };
+
+  const handleSaveAllEntered = async (sampleId: string, blindCode: string) => {
+    if (!orgId) return;
+    const filledRows = rows.filter(
+      (r) => r.sample_id === sampleId && r.observed_value !== null && !Number.isNaN(r.observed_value)
+    );
+    if (filledRows.length === 0) {
+      setMessage({ type: "error", text: "Enter at least one reading before saving." });
+      return;
+    }
+    for (const r of filledRows) {
+      if (!r.instrument_id) {
+        setMessage({ type: "error", text: `Select a calibrated instrument for ${r.spec_masters.test_method} before saving.` });
+        return;
+      }
+      const inst = instruments.find((i) => i.id === r.instrument_id);
+      if (inst && (new Date(inst.calibration_due_date) < new Date() || inst.status === "OUT_OF_CALIBRATION")) {
+        setMessage({ type: "error", text: `CALIBRATION LOCK: ${inst.instrument_code} is expired!` });
+        return;
+      }
+    }
+
+    let savedCount = 0;
+    let hasOosHold = false;
+    const statusMap: Record<string, { is_oos: boolean; status: string }> = {};
+
+    for (const r of filledRows) {
+      const oosTriggered = checkOutOfSpec(r.observed_value, r.spec_masters.min_limit, r.spec_masters.max_limit);
+      const capaResolved =
+        oosTriggered && r.capa_notes && r.capa_notes.trim().length > 3 && r.retest_value !== null && !Number.isNaN(r.retest_value);
+      const nextStatus = oosTriggered && !capaResolved ? "OOS_HOLD" : "COMPLETED";
+      if (nextStatus === "OOS_HOLD") hasOosHold = true;
+
+      const { error } = await supabase
+        .from("test_results")
+        .update({
+          instrument_id: r.instrument_id,
+          analyst_id: userId,
+          observed_value: r.observed_value,
+          is_oos: oosTriggered,
+          capa_notes: r.capa_notes || null,
+          retest_value: r.retest_value,
+          status: nextStatus,
+        })
+        .eq("id", r.id);
+
+      if (!error) {
+        savedCount++;
+        statusMap[r.id] = { is_oos: oosTriggered, status: nextStatus };
+        await supabase.from("audit_logs").insert({
+          organization_id: orgId,
+          user_id: userId,
+          table_name: "test_results",
+          record_id: r.id,
+          action: "UPDATE",
+          new_value: { observed_value: r.observed_value, is_oos: oosTriggered, retest_value: r.retest_value, status: nextStatus },
+          reason_for_change: `Batch bench reading recorded (${r.observed_value})`,
+        });
+      }
+    }
+
+    if (hasOosHold) {
+      await supabase.from("samples").update({ status: "OOS_CAPA" }).eq("id", sampleId);
+    }
+
+    setRows((prev) => prev.map((r) => (statusMap[r.id] ? { ...r, ...statusMap[r.id] } : r)));
+    setMessage({
+      type: hasOosHold ? "error" : "success",
+      text: hasOosHold
+        ? `Saved ${savedCount} readings for ${blindCode}, but an OOS reading triggered CAPA Hold.`
+        : `Saved ${savedCount} entered readings for ${blindCode}! Blank pending items left untouched.`,
+    });
   };
 
   const handleSubmitSampleToTM = async (sampleId: string, blindCode: string) => {
@@ -250,6 +323,8 @@ export default function BlindBenchPage() {
         groupedSampleIds.map((sampleId) => {
           const sampleRows = rows.filter((r) => r.sample_id === sampleId);
           const sampleInfo = sampleRows[0].samples;
+          const completedCount = sampleRows.filter((r) => r.status === "COMPLETED").length;
+          const allCompleted = completedCount === sampleRows.length;
 
           return (
             <div key={sampleId} className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
@@ -268,13 +343,27 @@ export default function BlindBenchPage() {
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleSubmitSampleToTM(sampleId, sampleInfo.blind_sample_code)}
-                  className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium px-4 py-2 rounded-lg"
-                >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
+                    {completedCount} / {sampleRows.length} Completed
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveAllEntered(sampleId, sampleInfo.blind_sample_code)}
+                    className="inline-flex items-center gap-1.5 bg-[#0D9488] hover:bg-[#0f766e] text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
+                  >
+                    Record All Entered Values
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!allCompleted}
+                    title={!allCompleted ? "Complete and record all parameters before submitting to Technical Manager" : "Submit to Technical Manager"}
+                    onClick={() => handleSubmitSampleToTM(sampleId, sampleInfo.blind_sample_code)}
+                    className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium px-4 py-2 rounded-lg"
+                  >
                   <Send className="w-3.5 h-3.5" /> Submit to Technical Manager
-                </button>
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-3">
@@ -292,7 +381,9 @@ export default function BlindBenchPage() {
                       <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
                         <div>
                           <div className="text-xs text-slate-500">{row.spec_masters.test_method}</div>
-                          <div className="text-sm font-semibold text-slate-900">{row.spec_masters.parameter_name}</div>
+                          {row.spec_masters.parameter_name !== "Parameter" && (
+    <div className="text-sm font-semibold text-slate-900">{row.spec_masters.parameter_name}</div>
+  )}
                           <div className="text-xs text-slate-600">
                             Spec: {row.spec_masters.min_limit ?? "—"} to {row.spec_masters.max_limit ?? "—"} {row.spec_masters.unit}
                           </div>
