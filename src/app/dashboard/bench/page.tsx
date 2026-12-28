@@ -36,6 +36,8 @@ type BenchTestRow = {
     sample_description: string;
     is_accredited_report: boolean;
     status: string;
+    client_id?: string | null;
+    assigned_to_user_id?: string | null;
   };
   spec_masters: {
     parameter_name: string;
@@ -55,9 +57,16 @@ export default function BlindBenchPage() {
 
   const orgId = session?.profile?.organization_id || session?.organization?.id;
   const userId = session?.profile?.id;
+  const userRole = session?.profile?.role || "ANALYST";
+  const canAssignQueue = userRole === "ADMIN" || userRole === "TECHNICAL_MANAGER" || userRole === "QA_HEAD";
 
   const [rows, setRows] = useState<BenchTestRow[]>([]);
   const [instruments, setInstruments] = useState<Instrument[]>([]);
+  const [teamMembers, setTeamMembers] = useState<{ id: string; full_name: string; role: string }[]>([]);
+  const [allowedClientIds, setAllowedClientIds] = useState<string[]>([]);
+  const [queueFilter, setQueueFilter] = useState<"ALL" | "UNASSIGNED" | "MINE" | "OOS">("ALL");
+  const [queueSearch, setQueueSearch] = useState("");
+  const [focusedSampleId, setFocusedSampleId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -68,7 +77,7 @@ export default function BlindBenchPage() {
       supabase
         .from("test_results")
         .select(
-          "id, sample_id, spec_id, instrument_id, observed_value, is_oos, capa_notes, retest_value, status, samples!inner(id, blind_sample_code, sample_description, is_accredited_report, status), spec_masters(parameter_name, unit, min_limit, max_limit, test_method)"
+          "id, sample_id, spec_id, instrument_id, observed_value, is_oos, capa_notes, retest_value, status, samples!inner(id, blind_sample_code, sample_description, is_accredited_report, status, client_id, assigned_to_user_id), spec_masters(parameter_name, unit, min_limit, max_limit, test_method)"
         )
         .eq("organization_id", orgId)
         .in("samples.status", ["IN_TESTING", "OOS_CAPA"])
@@ -81,6 +90,12 @@ export default function BlindBenchPage() {
 
     if (testData) setRows(testData as unknown as BenchTestRow[]);
     if (instData) setInstruments(instData as Instrument[]);
+    const [{ data: staffList }, { data: myProf }] = await Promise.all([
+      supabase.from("user_profiles").select("id, full_name, role").eq("organization_id", orgId).eq("is_active", true).order("full_name"),
+      userId ? supabase.from("user_profiles").select("allowed_client_ids").eq("id", userId).single() : Promise.resolve({ data: null }),
+    ]);
+    if (staffList) setTeamMembers(staffList as any);
+    if (myProf?.allowed_client_ids) setAllowedClientIds(myProf.allowed_client_ids);
     setLoading(false);
   };
 
@@ -281,7 +296,44 @@ export default function BlindBenchPage() {
     setMessage({ type: "success", text: `${blindCode} locked on bench and sent to Technical Manager Review!` });
     loadBench();
   };
-  const groupedSampleIds = Array.from(new Set(rows.map((r) => r.sample_id)));
+
+  const handleAssignSample = async (sampleId: string, blindCode: string, assigneeId: string) => {
+    if (!orgId) return;
+    const targetId = assigneeId || null;
+    const { error } = await supabase.from("samples").update({ assigned_to_user_id: targetId }).eq("id", sampleId);
+    if (!error) {
+      setRows((prev) => prev.map((r) => (r.sample_id === sampleId ? { ...r, samples: { ...r.samples, assigned_to_user_id: targetId } } : r)));
+      const assigneeName = teamMembers.find((m) => m.id === targetId)?.full_name || "Unassigned";
+      await supabase.from("audit_logs").insert({
+        organization_id: orgId,
+        user_id: userId,
+        table_name: "samples",
+        record_id: sampleId,
+        action: "UPDATE",
+        new_value: { assigned_to: assigneeName },
+        reason_for_change: `Bench queue item ${blindCode} assigned to ${assigneeName}`,
+      });
+      setMessage({ type: "success", text: `Assigned ${blindCode} to ${assigneeName}.` });
+    }
+  };
+
+  const rbacFilteredRows = rows.filter((r) => {
+    if (userRole === "ADMIN" || allowedClientIds.length === 0) return true;
+    return r.samples.client_id ? allowedClientIds.includes(r.samples.client_id) : false;
+  });
+
+  const allQueueSampleIds = Array.from(new Set(rbacFilteredRows.map((r) => r.sample_id)));
+  const funneledSampleIds = allQueueSampleIds.filter((sid) => {
+    const sRows = rbacFilteredRows.filter((r) => r.sample_id === sid);
+    const sInfo = sRows[0].samples;
+    if (queueFilter === "UNASSIGNED" && sInfo.assigned_to_user_id) return false;
+    if (queueFilter === "MINE" && sInfo.assigned_to_user_id !== userId) return false;
+    if (queueFilter === "OOS" && sInfo.status !== "OOS_CAPA" && !sRows.some((x) => x.is_oos)) return false;
+    if (queueSearch && !sInfo.blind_sample_code.toLowerCase().includes(queueSearch.toLowerCase()) && !sInfo.sample_description.toLowerCase().includes(queueSearch.toLowerCase())) return false;
+    return true;
+  });
+
+  const groupedSampleIds = focusedSampleId && funneledSampleIds.includes(focusedSampleId) ? [focusedSampleId] : funneledSampleIds;
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
@@ -311,6 +363,50 @@ export default function BlindBenchPage() {
           {message.type === "success" ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
           {message.text}
         </div>
+      )}
+
+      {!loading && allQueueSampleIds.length > 0 && React.createElement("div", { className: "bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3" },
+        React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-3" },
+          React.createElement("div", { className: "flex flex-wrap items-center gap-1.5" },
+            (["ALL", "UNASSIGNED", "MINE", "OOS"] as const).map((tab) => {
+              const labels = { ALL: "All Active (" + allQueueSampleIds.length + ")", UNASSIGNED: "Unassigned", MINE: "Assigned to Me", OOS: "OOS Hold" };
+              return React.createElement("button", {
+                key: tab,
+                type: "button",
+                onClick: () => { setQueueFilter(tab); setFocusedSampleId(null); },
+                className: "px-3 py-1.5 rounded-lg text-xs font-semibold border " + (queueFilter === tab ? "bg-[#0D9488] text-white border-[#0D9488]" : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100")
+              }, labels[tab]);
+            })
+          ),
+          React.createElement("input", {
+            type: "text",
+            placeholder: "Filter by Blind ID or Matrix...",
+            value: queueSearch,
+            onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setQueueSearch(e.target.value); setFocusedSampleId(null); },
+            className: "rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-56"
+          })
+        ),
+        React.createElement("div", { className: "flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100" },
+          React.createElement("span", { className: "text-[11px] font-semibold text-slate-500" }, "Quick-Jump Queue:"),
+          focusedSampleId && React.createElement("button", {
+            type: "button",
+            onClick: () => setFocusedSampleId(null),
+            className: "px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-800 text-white"
+          }, "Show All (" + funneledSampleIds.length + ")"),
+          funneledSampleIds.map((sid) => {
+            const sRows = rbacFilteredRows.filter((r) => r.sample_id === sid);
+            const sInfo = sRows[0].samples;
+            const done = sRows.filter((x) => x.status === "COMPLETED").length;
+            const assignee = teamMembers.find((m) => m.id === sInfo.assigned_to_user_id)?.full_name;
+            const isFocused = focusedSampleId === sid;
+            return React.createElement("button", {
+              key: sid,
+              type: "button",
+              onClick: () => setFocusedSampleId(isFocused ? null : sid),
+              className: "px-2.5 py-1 rounded-full text-[11px] font-mono border transition " + (isFocused ? "bg-teal-600 text-white border-teal-600 font-bold" : "bg-teal-50/60 text-slate-800 border-teal-200 hover:bg-teal-100")
+            }, sInfo.blind_sample_code + " (" + done + "/" + sRows.length + ")" + (assignee ? " • " + assignee.split(" ")[0] : ""));
+          })
+        )
       )}
 
       {loading ? (
@@ -344,6 +440,14 @@ export default function BlindBenchPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {canAssignQueue ? React.createElement("select", {
+                    value: sampleInfo.assigned_to_user_id || "",
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) => handleAssignSample(sampleId, sampleInfo.blind_sample_code, e.target.value),
+                    className: "rounded-lg border border-indigo-200 bg-indigo-50/50 px-2.5 py-1.5 text-xs font-medium text-indigo-900"
+                  },
+                    React.createElement("option", { value: "" }, "Assign to Team Member..."),
+                    teamMembers.map((m) => React.createElement("option", { key: m.id, value: m.id }, m.full_name + " (" + m.role + ")"))
+                  ) : sampleInfo.assigned_to_user_id && React.createElement("span", { className: "text-xs font-medium px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700" }, "Assigned: " + (teamMembers.find((m) => m.id === sampleInfo.assigned_to_user_id)?.full_name || "Staff"))}
                   <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-700">
                     {completedCount} / {sampleRows.length} Completed
                   </span>

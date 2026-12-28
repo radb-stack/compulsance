@@ -34,6 +34,7 @@ type StaffMember = {
   esign_pin_hash: string | null;
   is_active: boolean;
   allowed_modules?: string[] | null;
+  allowed_client_ids?: string[] | null;
   password_updated_at?: string | null;
   pin_updated_at?: string | null;
 };
@@ -82,6 +83,7 @@ export default function OrgProfilePage() {
   });
 
   const [staff, setStaff] = useState<StaffMember[]>([]);
+  const [orgClients, setOrgClients] = useState<{ id: string; client_code: string; company_name: string }[]>([]);
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
   const [newPasswordInput, setNewPasswordInput] = useState("");
   const [newStaff, setNewStaff] = useState({ full_name: "", email: "", default_password: "", role: "ANALYST", esign_pin: "", allowed_modules: ["samples", "bench"] as string[] });
@@ -100,7 +102,7 @@ export default function OrgProfilePage() {
         supabase.from("organizations").select("*").eq("id", orgId).single(),
         supabase
           .from("user_profiles")
-          .select("id, full_name, email, role, esign_pin_hash, is_active, allowed_modules, password_updated_at, pin_updated_at")
+          .select("id, full_name, email, role, esign_pin_hash, is_active, allowed_modules, allowed_client_ids, password_updated_at, pin_updated_at")
           .eq("organization_id", orgId)
           .order("created_at", { ascending: true }),
       ]);
@@ -159,6 +161,8 @@ export default function OrgProfilePage() {
         }
       }
       if (staffData) setStaff(staffData as StaffMember[]);
+      const { data: clData } = await supabase.from("clients").select("id, client_code, company_name").eq("organization_id", orgId).order("company_name");
+      if (clData) setOrgClients(clData as any);
       setLoading(false);
     }
     loadData();
@@ -381,6 +385,14 @@ export default function OrgProfilePage() {
     }
     setSaving(false);
   };
+
+  const handleToggleUserClient = async (m: StaffMember, clientId: string) => {
+    const cur = m.allowed_client_ids || [];
+    const next = clientId === "ALL" ? [] : cur.includes(clientId) ? cur.filter((id) => id !== clientId) : [...cur, clientId];
+    const { error } = await supabase.from("user_profiles").update({ allowed_client_ids: next }).eq("id", m.id);
+    if (!error) setStaff((prev) => prev.map((s) => (s.id === m.id ? { ...s, allowed_client_ids: next } : s)));
+  };
+
   const handleToggleUserModule = async (m: StaffMember, key: string) => {
     const cur = m.allowed_modules && m.allowed_modules.length > 0 ? m.allowed_modules : ALL_MODULES.map((x) => x.key);
     const next = cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key];
@@ -707,6 +719,7 @@ export default function OrgProfilePage() {
                 React.createElement("th", { className: "py-2.5 px-3 font-medium" }, "Staff & Role"),
                 React.createElement("th", { className: "py-2.5 px-3 font-medium" }, "90-Day Rotation"),
                 React.createElement("th", { className: "py-2.5 px-3 font-medium" }, "Module Privileges (Click to Toggle)"),
+                React.createElement("th", { className: "py-2.5 px-3 font-medium" }, "Allocated Clients (Multi-Select)"),
                 React.createElement("th", { className: "py-2.5 px-3 font-medium text-right" }, "Reset E-Sign PIN")
               )
             ),
@@ -727,6 +740,28 @@ export default function OrgProfilePage() {
                       return React.createElement("button", { key: mod.key, type: "button", disabled: m.role === "ADMIN", onClick: () => handleToggleUserModule(m, mod.key), className: "px-2 py-0.5 rounded text-[10px] font-medium border " + (act ? "bg-teal-50 text-[#0D9488] border-teal-200" : "bg-slate-50 text-slate-400 border-slate-200") }, mod.label);
                     })
                   )),
+                  React.createElement("td", { className: "py-2.5 px-3" },
+                    m.role === "ADMIN"
+                      ? React.createElement("span", { className: "px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600" }, "All Clients (Admin)")
+                      : orgClients.length === 0
+                      ? React.createElement("span", { className: "text-[11px] text-slate-400" }, "No clients onboarded")
+                      : React.createElement("div", { className: "flex flex-wrap gap-1 max-w-xs" },
+                          React.createElement("button", {
+                            type: "button",
+                            onClick: () => handleToggleUserClient(m, "ALL"),
+                            className: "px-2 py-0.5 rounded text-[10px] font-medium border " + (!(m.allowed_client_ids && m.allowed_client_ids.length > 0) ? "bg-teal-600 text-white border-teal-600" : "bg-slate-50 text-slate-500 border-slate-200")
+                          }, "All Clients"),
+                          orgClients.map((cl) => {
+                            const selected = (m.allowed_client_ids || []).includes(cl.id);
+                            return React.createElement("button", {
+                              key: cl.id,
+                              type: "button",
+                              onClick: () => handleToggleUserClient(m, cl.id),
+                              className: "px-2 py-0.5 rounded text-[10px] font-medium border " + (selected ? "bg-indigo-50 text-indigo-700 border-indigo-300 font-semibold" : "bg-slate-50 text-slate-500 border-slate-200")
+                            }, cl.company_name);
+                          })
+                        )
+                  ),
                   React.createElement("td", { className: "py-2.5 px-3 text-right" }, React.createElement("div", { className: "inline-flex items-center gap-1.5" },
                     React.createElement("input", { type: "password", maxLength: 6, placeholder: "4-6 digits", value: pinInputs[m.id] || "", onChange: (e: React.ChangeEvent<HTMLInputElement>) => setPinInputs((prev) => ({ ...prev, [m.id]: e.target.value })), className: "w-20 rounded border border-slate-300 px-2 py-1 text-xs" }),
                     React.createElement("button", { type: "button", onClick: () => handleSavePin(m), className: "bg-slate-900 text-white text-xs px-2.5 py-1 rounded" }, "Set PIN")
