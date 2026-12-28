@@ -23,6 +23,7 @@ type ReviewSample = {
   status: string;
   report_hash: string | null;
   approved_at: string | null;
+  created_at?: string;
   test_results: {
     id: string;
     observed_value: number | null;
@@ -63,6 +64,11 @@ export default function TmReviewPage() {
   const [pins, setPins] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [signingId, setSigningId] = useState<string | null>(null);
+  const [clientFilter, setClientFilter] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 20;
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const loadReviewQueue = async () => {
@@ -71,7 +77,7 @@ export default function TmReviewPage() {
     const { data } = await supabase
       .from("samples")
       .select(
-        "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, test_results(id, observed_value, retest_value, is_oos, capa_notes, spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
+        "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, test_results(id, observed_value, retest_value, is_oos, capa_notes, spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
       )
       .eq("organization_id", orgId)
       .in("status", ["UNDER_REVIEW", "LOCKED"])
@@ -165,6 +171,40 @@ export default function TmReviewPage() {
     }
     setSigningId(null);
   };
+
+  const isOlderThan6Months = (iso?: string | null) => {
+    if (!iso) return false;
+    return (Date.now() - new Date(iso).getTime()) / 86400000 > 180;
+  };
+
+  const handleScheduleArchiveDownload = async (sample: ReviewSample) => {
+    if (!orgId) return;
+    await supabase.from("audit_logs").insert({
+      organization_id: orgId,
+      user_id: userId,
+      table_name: "samples",
+      record_id: sample.id,
+      action: "EXPORT",
+      new_value: { ulr: sample.ulr_number, blind_code: sample.blind_sample_code, client: sample.client_name },
+      reason_for_change: "Scheduled Cold-Archive Download (>6 months old record)",
+    });
+    setMessage({
+      type: "success",
+      text: `Archive download scheduled for ${sample.ulr_number || sample.blind_sample_code} (${sample.client_name}). Logged in Audit Vault & ready for batch export.`,
+    });
+  };
+
+  const filteredSamples = samples.filter((s) => {
+    if (clientFilter && !s.client_name.toLowerCase().includes(clientFilter.toLowerCase())) return false;
+    const refDate = (s.approved_at || s.created_at || "").slice(0, 10);
+    if (fromDate && refDate && refDate < fromDate) return false;
+    if (toDate && refDate && refDate > toDate) return false;
+    return true;
+  });
+
+  const totalPages = Math.max(1, Math.ceil(filteredSamples.length / PAGE_SIZE));
+  const paginatedSamples = filteredSamples.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
   return (
     <div className="max-w-6xl mx-auto space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-4">
@@ -195,14 +235,51 @@ export default function TmReviewPage() {
         </div>
       )}
 
+      {React.createElement("div", { className: "bg-white rounded-xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-end justify-between gap-3" },
+        React.createElement("div", { className: "flex flex-wrap items-end gap-3" },
+          React.createElement("div", null,
+            React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "Filter by Client Name"),
+            React.createElement("input", { type: "text", placeholder: "Search client...", value: clientFilter, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setClientFilter(e.target.value); setPage(1); }, className: "rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-48" })
+          ),
+          React.createElement("div", null,
+            React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "From Date"),
+            React.createElement("input", { type: "date", value: fromDate, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setFromDate(e.target.value); setPage(1); }, className: "rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" })
+          ),
+          React.createElement("div", null,
+            React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "To Date"),
+            React.createElement("input", { type: "date", value: toDate, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setToDate(e.target.value); setPage(1); }, className: "rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" })
+          ),
+          (clientFilter || fromDate || toDate) && React.createElement("button", { type: "button", onClick: () => { setClientFilter(""); setFromDate(""); setToDate(""); setPage(1); }, className: "text-xs text-slate-500 hover:text-slate-800 px-2 py-1.5" }, "Reset Filters")
+        ),
+        React.createElement("div", { className: "flex items-center gap-2 text-xs text-slate-600" },
+          React.createElement("span", null, "Showing " + paginatedSamples.length + " of " + filteredSamples.length + " (20/page)"),
+          React.createElement("button", { type: "button", disabled: page <= 1, onClick: () => setPage(page - 1), className: "px-2.5 py-1 rounded border border-slate-300 disabled:opacity-40" }, "Prev"),
+          React.createElement("span", { className: "font-semibold" }, "Page " + page + "/" + totalPages),
+          React.createElement("button", { type: "button", disabled: page >= totalPages, onClick: () => setPage(page + 1), className: "px-2.5 py-1 rounded border border-slate-300 disabled:opacity-40" }, "Next")
+        )
+      )}
+
       {loading ? (
         <div className="p-8 text-center text-slate-500">Loading Technical Manager review queue...</div>
-      ) : samples.length === 0 ? (
+      ) : filteredSamples.length === 0 ? (
         <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-500 text-sm">
           No reports awaiting review. Submit a completed sample from Step 5 (Blind Testing Bench) first!
         </div>
       ) : (
-        samples.map((sample) => {
+        paginatedSamples.map((sample) => {
+          const archived6Mo = isOlderThan6Months(sample.approved_at || sample.created_at);
+          if (archived6Mo) {
+            return React.createElement("div", { key: sample.id, className: "bg-slate-50 rounded-xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4" },
+              React.createElement("div", null,
+                React.createElement("div", { className: "flex items-center gap-2" },
+                  React.createElement("span", { className: "font-mono text-sm font-bold text-slate-700" }, sample.ulr_number || sample.blind_sample_code),
+                  React.createElement("span", { className: "px-2 py-0.5 text-[11px] font-semibold rounded-full bg-amber-100 text-amber-800" }, ">6 Months Old — Cold Archive")
+                ),
+                React.createElement("p", { className: "text-xs text-slate-600 mt-1" }, "Client: " + sample.client_name + " • Matrix: " + sample.sample_description)
+              ),
+              React.createElement("button", { type: "button", onClick: () => handleScheduleArchiveDownload(sample), className: "bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-4 py-2 rounded-lg" }, "Schedule Archive Download")
+            );
+          }
           const isLocked = sample.status === "LOCKED";
           return (
             <div key={sample.id} className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">

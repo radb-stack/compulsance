@@ -17,6 +17,9 @@ type SpecMaster = {
   standard_code: string;
   parameter_name: string;
   unit: string;
+  min_limit: number | null;
+  max_limit: number | null;
+  test_method: string;
   is_accredited: boolean;
 };
 
@@ -68,7 +71,7 @@ export default function SampleInwardingPage() {
     const [{ data: specList }, { data: sampleList }, { data: clientList }] = await Promise.all([
       supabase
         .from("spec_masters")
-        .select("id, standard_code, parameter_name, unit, is_accredited")
+        .select("id, standard_code, parameter_name, unit, min_limit, max_limit, test_method, is_accredited")
         .eq("organization_id", orgId)
         .order("parameter_name"),
       supabase
@@ -250,7 +253,7 @@ export default function SampleInwardingPage() {
       value: form.client_id,
       onChange: (e: React.ChangeEvent<HTMLSelectElement>) => {
         const chosen = clients.find((c) => c.id === e.target.value);
-        setForm({ ...form, client_id: e.target.value, client_name: chosen ? chosen.company_name : form.client_name, client_address: chosen?.address || form.client_address });
+        setForm({ ...form, client_id: e.target.value, client_name: chosen ? chosen.company_name : form.client_name, client_address: chosen ? (chosen.address || "") : form.client_address });
       },
       className: "w-full rounded-lg border border-teal-300 bg-teal-50/40 px-3 py-1.5 text-xs font-medium text-slate-800"
     },
@@ -279,13 +282,14 @@ export default function SampleInwardingPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Batch / Lot Number</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Batch / Lot Number *</label>
             <input
               type="text"
               placeholder="e.g., B-2026-09A"
               value={form.batch_no}
               onChange={(e) => setForm({ ...form, batch_no: e.target.value })}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              required
             />
           </div>
           <div>
@@ -351,8 +355,10 @@ export default function SampleInwardingPage() {
                       className="rounded border-slate-300 text-[#0D9488]"
                     />
                     <div>
-                      <div className="text-sm font-medium text-slate-900">{spec.parameter_name}</div>
-                      <div className="text-xs text-slate-500">{spec.standard_code}</div>
+                      <div className="text-sm font-semibold text-slate-900">{spec.parameter_name === "Parameter" && spec.standard_code !== "Parameter" ? spec.standard_code : spec.parameter_name}</div>
+                      <div className="text-xs text-slate-600">
+                        Range: {spec.min_limit ?? "0"} to {spec.max_limit ?? "—"} <span className="font-medium">{spec.unit}</span>
+                      </div>
                     </div>
                   </div>
                   <span
