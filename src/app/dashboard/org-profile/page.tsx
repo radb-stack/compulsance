@@ -424,6 +424,18 @@ export default function OrgProfilePage() {
     }
   };
 
+
+  const handleUpdateUserRole = async (m: StaffMember, nextRole: string) => {
+    if (!nextRole || nextRole === m.role) return;
+    const { error } = await supabase.from("user_profiles").update({ role: nextRole }).eq("id", m.id);
+    if (error) {
+      setMessage({ type: "error", text: error.message });
+    } else {
+      setStaff((prev) => prev.map((s) => (s.id === m.id ? { ...s, role: nextRole } : s)));
+      setMessage({ type: "success", text: "Updated role for " + m.full_name + " to " + nextRole });
+    }
+  };
+
   const handleToggleUserModule = async (m: StaffMember, key: string) => {
     const cur = m.allowed_modules && m.allowed_modules.length > 0 ? m.allowed_modules : ALL_MODULES.map((x) => x.key);
     const next = cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key];
@@ -778,7 +790,17 @@ export default function OrgProfilePage() {
                 const pinDue = isOver90Days(m.pin_updated_at);
                 const mods = m.allowed_modules && m.allowed_modules.length > 0 ? m.allowed_modules : ALL_MODULES.map((x) => x.key);
                 return React.createElement("tr", { key: m.id },
-                  React.createElement("td", { className: "py-2.5 px-3" }, React.createElement("div", { className: "font-semibold text-slate-900" }, m.full_name), React.createElement("div", { className: "text-[11px] text-slate-500" }, m.email + " • " + m.role)),
+                  React.createElement("td", { className: "py-2.5 px-3" }, React.createElement("div", { className: "font-semibold text-slate-900" }, m.full_name), React.createElement("div", { className: "text-[11px] text-slate-500 mb-1" }, m.email),
+                    React.createElement("select", {
+                      value: m.role,
+                      disabled: m.id === userId,
+                      onChange: (e: React.ChangeEvent<HTMLSelectElement>) => handleUpdateUserRole(m, e.target.value),
+                      className: "rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-800 disabled:opacity-60"
+                    },
+                      Array.from(new Set([...availableRoles, m.role])).map((r) =>
+                        React.createElement("option", { key: r, value: r }, r)
+                      )
+                    )),
                   React.createElement("td", { className: "py-2.5 px-3 space-y-1" },
                     React.createElement("div", { className: pwDue ? "text-amber-700 font-semibold" : "text-emerald-700" }, pwDue ? "PW: 90-Day Due" : "PW: Valid (<90d)"),
                     React.createElement("div", { className: pinDue ? "text-amber-700 font-semibold" : "text-emerald-700" }, pinDue ? "PIN: 90-Day Due" : "PIN: Valid (<90d)")
