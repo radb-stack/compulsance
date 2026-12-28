@@ -86,6 +86,8 @@ export default function OrgProfilePage() {
   const [orgClients, setOrgClients] = useState<{ id: string; client_code: string; company_name: string }[]>([]);
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
   const [newPasswordInput, setNewPasswordInput] = useState("");
+  const [availableRoles, setAvailableRoles] = useState<string[]>(["ANALYST", "TECHNICAL_MANAGER", "QA_HEAD", "ADMIN"]);
+  const [customRoleInput, setCustomRoleInput] = useState("");
   const [newStaff, setNewStaff] = useState({ full_name: "", email: "", default_password: "", role: "", esign_pin: "", allowed_modules: ["samples", "bench"] as string[], allowed_client_ids: [] as string[] });
 
   const parseDmyToIso = (raw: string): string => {
@@ -108,6 +110,7 @@ export default function OrgProfilePage() {
       ]);
 
       if (orgData) {
+        if (Array.isArray(orgData.custom_roles) && orgData.custom_roles.length > 0) setAvailableRoles(orgData.custom_roles);
         const todayIso = new Date().toISOString().slice(0, 10);
         if (orgData.pending_nabl_cert_no && orgData.pending_nabl_issue_date && orgData.pending_nabl_issue_date <= todayIso) {
           await supabase
@@ -370,6 +373,24 @@ export default function OrgProfilePage() {
   };
 
   const isOver90Days = (iso?: string | null) => !iso || (Date.now() - new Date(iso).getTime()) / 86400000 >= 90;
+
+  const handleAddCustomRole = async () => {
+    const formatted = customRoleInput.trim().toUpperCase().replace(/\s+/g, "_");
+    if (!formatted || !orgId) return;
+    if (availableRoles.includes(formatted)) {
+      setCustomRoleInput("");
+      return setMessage({ type: "error", text: "Role already exists." });
+    }
+    const updated = [...availableRoles, formatted];
+    const { error } = await supabase.from("organizations").update({ custom_roles: updated }).eq("id", orgId);
+    if (!error) {
+      setAvailableRoles(updated);
+      setNewStaff((prev) => ({ ...prev, role: formatted }));
+      setCustomRoleInput("");
+      setMessage({ type: "success", text: "Added custom role: " + formatted });
+    }
+  };
+
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!orgId) return;
@@ -698,17 +719,20 @@ export default function OrgProfilePage() {
           )
         ),
         React.createElement("form", { onSubmit: handleCreateStaff, className: "bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3" },
-          React.createElement("div", { className: "text-xs font-bold text-slate-800" }, "+ Onboard New Lab Staff User"),
+          React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2" },
+            React.createElement("span", { className: "text-xs font-bold text-slate-800" }, "+ Onboard New Lab Staff User"),
+            React.createElement("div", { className: "flex items-center gap-1.5" },
+              React.createElement("input", { type: "text", placeholder: "New Role (e.g. MICROBIOLOGIST)", value: customRoleInput, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setCustomRoleInput(e.target.value), className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs w-48" }),
+              React.createElement("button", { type: "button", onClick: handleAddCustomRole, className: "bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-3 py-1 rounded-lg" }, "+ Add Role")
+            )
+          ),
           React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-5 gap-2" },
             React.createElement("input", { type: "text", placeholder: "Full Name *", value: newStaff.full_name, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, full_name: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
             React.createElement("input", { type: "email", placeholder: "Login Email *", value: newStaff.email, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, email: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
             React.createElement("input", { type: "text", placeholder: "Default Temp PW *", value: newStaff.default_password, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, default_password: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
             React.createElement("select", { value: newStaff.role, required: true, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setNewStaff({ ...newStaff, role: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" },
               React.createElement("option", { value: "", disabled: true }, "Select Role *"),
-              React.createElement("option", { value: "ANALYST" }, "ANALYST"),
-              React.createElement("option", { value: "TECHNICAL_MANAGER" }, "TECHNICAL_MANAGER"),
-              React.createElement("option", { value: "QA_HEAD" }, "QA_HEAD"),
-              React.createElement("option", { value: "ADMIN" }, "ADMIN")
+              availableRoles.map((r) => React.createElement("option", { key: r, value: r }, r))
             ),
             React.createElement("input", { type: "text", maxLength: 6, placeholder: "Initial PIN (4-6 digits)", value: newStaff.esign_pin, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, esign_pin: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" })
           ),

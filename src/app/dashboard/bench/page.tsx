@@ -58,7 +58,7 @@ export default function BlindBenchPage() {
   const orgId = session?.profile?.organization_id || session?.organization?.id;
   const userId = session?.profile?.id;
   const userRole = session?.profile?.role || "ANALYST";
-  const canAssignQueue = userRole === "ADMIN" || userRole === "TECHNICAL_MANAGER" || userRole === "QA_HEAD";
+  const canAssignQueue = userRole === "QA_HEAD";
 
   const [rows, setRows] = useState<BenchTestRow[]>([]);
   const [instruments, setInstruments] = useState<Instrument[]>([]);
