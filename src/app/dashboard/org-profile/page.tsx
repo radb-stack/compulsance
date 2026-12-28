@@ -86,7 +86,7 @@ export default function OrgProfilePage() {
   const [orgClients, setOrgClients] = useState<{ id: string; client_code: string; company_name: string }[]>([]);
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
   const [newPasswordInput, setNewPasswordInput] = useState("");
-  const [newStaff, setNewStaff] = useState({ full_name: "", email: "", default_password: "", role: "ANALYST", esign_pin: "", allowed_modules: ["samples", "bench"] as string[] });
+  const [newStaff, setNewStaff] = useState({ full_name: "", email: "", default_password: "", role: "", esign_pin: "", allowed_modules: ["samples", "bench"] as string[], allowed_client_ids: [] as string[] });
 
   const parseDmyToIso = (raw: string): string => {
     const m = raw.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
@@ -162,7 +162,7 @@ export default function OrgProfilePage() {
       }
       if (staffData) setStaff(staffData as StaffMember[]);
       const { data: clData } = await supabase.from("clients").select("id, client_code, company_name").eq("organization_id", orgId).order("company_name");
-      if (clData) setOrgClients(clData as any);
+      if (clData) { setOrgClients(clData as any); if (clData.length > 0) setNewStaff((prev) => ({ ...prev, allowed_client_ids: prev.allowed_client_ids.length > 0 ? prev.allowed_client_ids : [clData[0].id] })); }
       setLoading(false);
     }
     loadData();
@@ -374,13 +374,15 @@ export default function OrgProfilePage() {
     e.preventDefault();
     if (!orgId) return;
     setSaving(true);
+    if (!newStaff.role) { setSaving(false); return setMessage({ type: "error", text: "Please select a Staff Role before creating the account." }); }
+    if (newStaff.role !== "ADMIN" && orgClients.length > 0 && newStaff.allowed_client_ids.length === 0) { setSaving(false); return setMessage({ type: "error", text: "Allocate at least 1 client to this staff user." }); }
     const res = await fetch("/api/staff/create", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ organization_id: orgId, ...newStaff }) });
     const json = await res.json();
     if (!res.ok) setMessage({ type: "error", text: json.error || "Failed to create user" });
     else {
-      setNewStaff({ full_name: "", email: "", default_password: "", role: "ANALYST", esign_pin: "", allowed_modules: ["samples", "bench"] });
+      setNewStaff({ full_name: "", email: "", default_password: "", role: "", esign_pin: "", allowed_modules: ["samples", "bench"], allowed_client_ids: orgClients.length > 0 ? [orgClients[0].id] : [] });
       setMessage({ type: "success", text: "Staff user onboarded!" });
-      const { data } = await supabase.from("user_profiles").select("id, full_name, email, role, esign_pin_hash, is_active, allowed_modules, password_updated_at, pin_updated_at").eq("organization_id", orgId).order("created_at", { ascending: true });
+      const { data } = await supabase.from("user_profiles").select("id, full_name, email, role, esign_pin_hash, is_active, allowed_modules, allowed_client_ids, password_updated_at, pin_updated_at").eq("organization_id", orgId).order("created_at", { ascending: true });
       if (data) setStaff(data as StaffMember[]);
     }
     setSaving(false);
@@ -388,9 +390,17 @@ export default function OrgProfilePage() {
 
   const handleToggleUserClient = async (m: StaffMember, clientId: string) => {
     const cur = m.allowed_client_ids || [];
-    const next = clientId === "ALL" ? [] : cur.includes(clientId) ? cur.filter((id) => id !== clientId) : [...cur, clientId];
+    const exists = cur.includes(clientId);
+    if (exists && cur.length <= 1) {
+      setMessage({ type: "error", text: "Cannot remove the last client — every non-Admin user must be allocated to at least 1 client." });
+      return;
+    }
+    const next = exists ? cur.filter((id) => id !== clientId) : [...cur, clientId];
     const { error } = await supabase.from("user_profiles").update({ allowed_client_ids: next }).eq("id", m.id);
-    if (!error) setStaff((prev) => prev.map((s) => (s.id === m.id ? { ...s, allowed_client_ids: next } : s)));
+    if (!error) {
+      setMessage(null);
+      setStaff((prev) => prev.map((s) => (s.id === m.id ? { ...s, allowed_client_ids: next } : s)));
+    }
   };
 
   const handleToggleUserModule = async (m: StaffMember, key: string) => {
@@ -693,7 +703,8 @@ export default function OrgProfilePage() {
             React.createElement("input", { type: "text", placeholder: "Full Name *", value: newStaff.full_name, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, full_name: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
             React.createElement("input", { type: "email", placeholder: "Login Email *", value: newStaff.email, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, email: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
             React.createElement("input", { type: "text", placeholder: "Default Temp PW *", value: newStaff.default_password, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, default_password: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
-            React.createElement("select", { value: newStaff.role, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setNewStaff({ ...newStaff, role: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" },
+            React.createElement("select", { value: newStaff.role, required: true, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setNewStaff({ ...newStaff, role: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" },
+              React.createElement("option", { value: "", disabled: true }, "Select Role *"),
               React.createElement("option", { value: "ANALYST" }, "ANALYST"),
               React.createElement("option", { value: "TECHNICAL_MANAGER" }, "TECHNICAL_MANAGER"),
               React.createElement("option", { value: "QA_HEAD" }, "QA_HEAD"),
@@ -709,7 +720,21 @@ export default function OrgProfilePage() {
                 mod.label
               ))
             ),
-            React.createElement("button", { type: "submit", disabled: saving, className: "bg-[#0D9488] text-white text-xs font-semibold px-4 py-1.5 rounded-lg" }, "Create Staff Account")
+            orgClients.length > 0 && React.createElement("div", { className: "flex flex-wrap items-center gap-3 text-xs text-slate-700 w-full pt-1 border-t border-slate-200/70" },
+              React.createElement("span", { className: "font-semibold" }, "Allocate Clients (Min 1) *:"),
+              orgClients.map((cl) => React.createElement("label", { key: cl.id, className: "inline-flex items-center gap-1 cursor-pointer" },
+                React.createElement("input", {
+                  type: "checkbox",
+                  checked: newStaff.allowed_client_ids.includes(cl.id),
+                  onChange: () => {
+                    const ex = newStaff.allowed_client_ids.includes(cl.id);
+                    setNewStaff({ ...newStaff, allowed_client_ids: ex ? newStaff.allowed_client_ids.filter((id) => id !== cl.id) : [...newStaff.allowed_client_ids, cl.id] });
+                  }
+                }),
+                cl.company_name
+              ))
+            ),
+            React.createElement("button", { type: "submit", disabled: saving, className: "bg-[#0D9488] text-white text-xs font-semibold px-4 py-1.5 rounded-lg ml-auto" }, "Create Staff Account")
           )
         ),
         React.createElement("div", { className: "overflow-x-auto" },
@@ -746,11 +771,7 @@ export default function OrgProfilePage() {
                       : orgClients.length === 0
                       ? React.createElement("span", { className: "text-[11px] text-slate-400" }, "No clients onboarded")
                       : React.createElement("div", { className: "flex flex-wrap gap-1 max-w-xs" },
-                          React.createElement("button", {
-                            type: "button",
-                            onClick: () => handleToggleUserClient(m, "ALL"),
-                            className: "px-2 py-0.5 rounded text-[10px] font-medium border " + (!(m.allowed_client_ids && m.allowed_client_ids.length > 0) ? "bg-teal-600 text-white border-teal-600" : "bg-slate-50 text-slate-500 border-slate-200")
-                          }, "All Clients"),
+                          
                           orgClients.map((cl) => {
                             const selected = (m.allowed_client_ids || []).includes(cl.id);
                             return React.createElement("button", {
