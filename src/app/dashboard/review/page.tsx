@@ -50,7 +50,14 @@ export default function TmReviewPage() {
   const orgId = session?.profile?.organization_id || session?.organization?.id;
   const userId = session?.profile?.id;
   const userRole = session?.profile?.role || "ANALYST";
-  const savedPin = session?.profile?.esign_pin_hash;
+  const [livePin, setLivePin] = useState<string | null>(session?.profile?.esign_pin_hash || null);
+  useEffect(() => {
+    if (!userId) return;
+    supabase.from("user_profiles").select("esign_pin_hash").eq("id", userId).single().then(({ data }) => {
+      if (data?.esign_pin_hash) setLivePin(data.esign_pin_hash);
+    });
+  }, [userId]);
+  const savedPin = livePin || session?.profile?.esign_pin_hash;
 
   const [samples, setSamples] = useState<ReviewSample[]>([]);
   const [pins, setPins] = useState<Record<string, string>>({});

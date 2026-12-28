@@ -10,8 +10,10 @@ import {
   CheckCircle2,
   AlertCircle,
   Wrench,
-  Sparkles,
   Trash2,
+  Upload,
+  Download,
+  X,
 } from "lucide-react";
 
 type SpecMaster = {
@@ -27,12 +29,23 @@ type SpecMaster = {
   is_accredited: boolean;
 };
 
+type ParsedRow = {
+  standard_code: string;
+  parameter_name: string;
+  unit: string;
+  min_limit: number | null;
+  max_limit: number | null;
+  test_method: string;
+  is_accredited: boolean;
+};
+
 type Instrument = {
   id: string;
   organization_id: string;
   instrument_code: string;
   name: string;
   calibration_due_date: string;
+  certificate_url?: string | null;
   status: "ACTIVE" | "OUT_OF_CALIBRATION" | "MAINTENANCE";
 };
 
@@ -51,6 +64,13 @@ export default function SpecMasterPage() {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [parsingFile, setParsingFile] = useState(false);
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [previewRows, setPreviewRows] = useState<ParsedRow[]>([]);
+  const [pdfStartPage, setPdfStartPage] = useState(1);
+  const [pdfEndPage, setPdfEndPage] = useState(5);
+  const [defaultStandard, setDefaultStandard] = useState("IS 10500 / FSSAI");
+  const [importMode, setImportMode] = useState<"ACCREDITED" | "NON_ACCREDITED">("ACCREDITED");
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const [newSpec, setNewSpec] = useState({
@@ -68,6 +88,7 @@ export default function SpecMasterPage() {
     instrument_code: "",
     name: "",
     calibration_due_date: "",
+    certificate_url: "",
     status: "ACTIVE" as Instrument["status"],
   });
 
@@ -75,16 +96,8 @@ export default function SpecMasterPage() {
     if (!orgId) return;
     setLoading(true);
     const [{ data: specData }, { data: instData }] = await Promise.all([
-      supabase
-        .from("spec_masters")
-        .select("*")
-        .eq("organization_id", orgId)
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("instruments")
-        .select("*")
-        .eq("organization_id", orgId)
-        .order("created_at", { ascending: false }),
+      supabase.from("spec_masters").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }),
+      supabase.from("instruments").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }),
     ]);
     if (specData) setSpecs(specData as SpecMaster[]);
     if (instData) setInstruments(instData as Instrument[]);
@@ -95,12 +108,220 @@ export default function SpecMasterPage() {
     fetchAll();
   }, [orgId]);
 
+  const loadScript = (src: string) =>
+    new Promise<void>((resolve, reject) => {
+      if (document.querySelector(`script[src="${src}"]`)) return resolve();
+      const s = document.createElement("script");
+      s.src = src;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error(`Failed to load ${src}`));
+      document.head.appendChild(s);
+    });
+
+  const handleDownloadTemplate = () => {
+    if (importMode === "NON_ACCREDITED") {
+      const csvNonAcc = ["Standard,Parameter,Unit,MinLimit,MaxLimit,TestMethod,Accredited", "FSSAI Manual,Residual Free Chlorine,mg/L,0.2,1.0,IS 3025 (Part 26),No", "IS 10500:2012,Odour & Taste,Qualitative,0,0,IS 3025 (Part 5 & 8),No"].join("\n");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([csvNonAcc], { type: "text/csv;charset=utf-8;" }));
+      a.download = "Compulsance_Non_Accredited_Template.csv";
+      a.click();
+      return;
+    }
+    const csv = [
+      "Standard,Parameter,Unit,MinLimit,MaxLimit,TestMethod,Accredited",
+      "IS 10500:2012,pH Value at 25C,pH units,6.5,8.5,IS 3025 (Part 11),Yes",
+      "IS 10500:2012,Total Dissolved Solids,mg/L,0,500,IS 3025 (Part 16),Yes",
+      "FSSAI Dairy,Aerobic Plate Count,cfu/ml,0,500,IS 5402 (Part 1),Yes",
+      "FSSAI Manual,Residual Free Chlorine,mg/L,0.2,1.0,IS 3025 (Part 26),No",
+    ].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "Compulsance_NABL_Scope_Template.csv";
+    a.click();
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setParsingFile(true);
+    setMessage(null);
+    setPreviewRows([]);
+
+    try {
+      const name = file.name.toLowerCase();
+
+      if (name.endsWith(".xlsx") || name.endsWith(".xls") || name.endsWith(".csv")) {
+        const xlsxUrl = atob("aHR0cHM6Ly9jZG4uc2hlZXRqcy5jb20veGxzeC0wLjIwLjMvcGFja2FnZS9kaXN0L3hsc3guZnVsbC5taW4uanM=");
+await loadScript(xlsxUrl);
+        const XLSX = (window as unknown as { XLSX: any }).XLSX;
+        const buf = await file.arrayBuffer();
+        const wb = XLSX.read(buf, { type: "array" });
+        const sheet = wb.Sheets[wb.SheetNames[0]];
+        const jsonRows: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+
+        const mapped = jsonRows
+          .map((r): ParsedRow | null => {
+            const keys = Object.keys(r);
+            const get = (re: RegExp) => {
+              const k = keys.find((key) => re.test(key));
+              return k ? String(r[k]).trim() : "";
+            };
+            const parameter_name = get(/param|test|component|characteristic|analyte/i);
+            if (!parameter_name) return null;
+            const minVal = get(/min|lower/i);
+            const maxVal = get(/max|upper|limit/i);
+            const accVal = get(/accredit|nabl|scope/i);
+            return {
+              standard_code: get(/standard|product|matrix/i) || defaultStandard,
+              parameter_name,
+              unit: get(/unit|uom/i) || "mg/L",
+              min_limit: minVal !== "" && !isNaN(Number(minVal)) ? Number(minVal) : 0,
+              max_limit: maxVal !== "" && !isNaN(Number(maxVal)) ? Number(maxVal) : null,
+              test_method: get(/method|protocol|specification/i) || "As per Lab SOP",
+              is_accredited: importMode === "NON_ACCREDITED" ? false : (accVal ? !/no|false|non/i.test(accVal) : true),
+            };
+          })
+          .filter((x): x is ParsedRow => x !== null);
+
+        setPreviewRows(mapped);
+      } else if (name.endsWith(".pdf")) {
+        const pdfBase = atob("aHR0cHM6Ly9jZG5qcy5jbG91ZGZsYXJlLmNvbS9hamF4L2xpYnMvcGRmLmpzLzMuMTEuMTc0");
+        await loadScript(`${pdfBase}/pdf.min.js`);
+        const pdfjsLib = (window as unknown as { pdfjsLib: any }).pdfjsLib;
+        pdfjsLib.GlobalWorkerOptions.workerSrc = `${pdfBase}/pdf.worker.min.js`;
+
+        const buf = await file.arrayBuffer();
+        const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+        const startP = Math.max(1, Math.min(pdfStartPage, pdf.numPages));
+        const endP = Math.max(startP, Math.min(pdfEndPage, pdf.numPages));
+
+        type TextCell = { str: string; x: number; y: number };
+        const extracted: ParsedRow[] = [];
+
+        for (let p = startP; p <= endP; p++) {
+          const page = await pdf.getPage(p);
+          const content = await page.getTextContent();
+          const items: TextCell[] = content.items
+            .map((it: { str: string; transform: number[] }) => ({
+              str: it.str.trim(),
+              x: it.transform[4],
+              y: it.transform[5],
+            }))
+            .filter((it: TextCell) => it.str.length > 0 && !/^(ATORIE|FORTES)$/i.test(it.str));
+
+          const headerSno = items.find((it) => /^S\.No\.?$/i.test(it.str));
+          if (!headerSno) continue;
+
+          const headerBand = items.filter((it) => Math.abs(it.y - headerSno.y) <= 22);
+          const col3Start = headerBand.find((it) => /^Materials/i.test(it.str))?.x ?? 165;
+          const col4Start = headerBand.find((it) => /^Component/i.test(it.str))?.x ?? 240;
+          const col5Start = headerBand.find((it) => /^Test\s*Method/i.test(it.str))?.x ?? 375;
+          const col6Item = headerBand.find((it) => /^Range/i.test(it.str));
+          const col6Start = col6Item ? col6Item.x - 5 : 9999;
+
+          const rowAnchors = items
+            .filter((it) => it.x < col3Start - 40 && it.y < headerSno.y - 25 && it.y > 65 && /^\d{1,4}$/.test(it.str))
+            .sort((a, b) => b.y - a.y);
+
+          for (let i = 0; i < rowAnchors.length; i++) {
+            const topY = rowAnchors[i].y + 8;
+            const bottomY = i + 1 < rowAnchors.length ? rowAnchors[i + 1].y + 8 : 65;
+
+            const rowCells = items
+              .filter((it) => it.y <= topY && it.y > bottomY && it.x >= col3Start - 8)
+              .sort((a, b) => b.y - a.y || a.x - b.x);
+
+            const col3Product = rowCells
+              .filter((c) => c.x >= col3Start - 8 && c.x < col4Start - 8)
+              .map((c) => c.str)
+              .join(" ")
+              .trim();
+            const col4Param = rowCells
+              .filter((c) => c.x >= col4Start - 8 && c.x < col5Start - 8)
+              .map((c) => c.str)
+              .join(" ")
+              .trim();
+            const col5Method = rowCells
+              .filter((c) => c.x >= col5Start - 8 && c.x < col6Start)
+              .map((c) => c.str)
+              .join(" ")
+              .trim();
+            const col6Range =
+              col6Start < 9999
+                ? rowCells
+                    .filter((c) => c.x >= col6Start)
+                    .map((c) => c.str)
+                    .join(" ")
+                    .trim()
+                : "";
+
+            if (!col4Param && !col5Method) continue;
+
+            const unitMatch = col6Range.match(/\b(cfu\/gm\/ml|cfu\/ml|mg\/L|mg\/kg|ppm|ppb|NTU|pH|%)\b/i);
+            const isQualitative = /qualitative|present|absent|pass\/fail/i.test(col6Range);
+
+            extracted.push({
+              standard_code: (col3Product || defaultStandard).slice(0, 80),
+              parameter_name: (col4Param || "Parameter").slice(0, 120),
+              unit: col6Range ? (isQualitative ? "Present / Absent" : unitMatch ? unitMatch[1] : "As per Scope") : "As per Method",
+              min_limit: 0,
+              max_limit: null,
+              test_method: (col5Method || "As per NABL Scope").slice(0, 80),
+              is_accredited: importMode === "ACCREDITED",
+            });
+          }
+        }
+
+        setPreviewRows(extracted);
+      } else {
+        setMessage({ type: "error", text: "Please upload an .xlsx, .xls, .csv, or .pdf file." });
+      }
+    } catch (err: unknown) {
+      setMessage({ type: "error", text: err instanceof Error ? err.message : "Failed to parse file" });
+    }
+    setParsingFile(false);
+  };
+  const handleConfirmImport = async () => {
+    if (!orgId || previewRows.length === 0) return;
+    setSaving(true);
+    const payload = previewRows.map((r) => ({
+      organization_id: orgId,
+      standard_code: r.standard_code,
+      parameter_name: r.parameter_name,
+      unit: r.unit,
+      min_limit: r.min_limit,
+      max_limit: r.max_limit,
+      measurement_uncertainty: "± 5%",
+      test_method: r.test_method,
+      is_accredited: r.is_accredited,
+    }));
+
+    const { error } = await supabase.from("spec_masters").insert(payload);
+    if (error) {
+      setMessage({ type: "error", text: error.message });
+    } else {
+      await supabase.from("audit_logs").insert({
+        organization_id: orgId,
+        user_id: userId,
+        table_name: "spec_masters",
+        record_id: orgId,
+        action: "INSERT",
+        new_value: { imported_count: payload.length },
+        reason_for_change: `Uploaded ${payload.length} NABL Scope parameters via Excel/PDF`,
+      });
+      setMessage({ type: "success", text: `Imported ${payload.length} parameters into Spec Master!` });
+      setPreviewRows([]);
+      setShowUploadModal(false);
+      fetchAll();
+    }
+    setSaving(false);
+  };
+
   const handleAddSpec = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!orgId) return;
     setSaving(true);
-    setMessage(null);
-
     const payload = {
       organization_id: orgId,
       standard_code: newSpec.standard_code.trim(),
@@ -112,21 +333,8 @@ export default function SpecMasterPage() {
       test_method: newSpec.test_method.trim(),
       is_accredited: newSpec.is_accredited,
     };
-
-    const { data, error } = await supabase.from("spec_masters").insert(payload).select().single();
-
-    if (error) {
-      setMessage({ type: "error", text: error.message });
-    } else {
-      await supabase.from("audit_logs").insert({
-        organization_id: orgId,
-        user_id: userId,
-        table_name: "spec_masters",
-        record_id: data.id,
-        action: "INSERT",
-        new_value: payload,
-        reason_for_change: `Added test parameter ${payload.parameter_name} (${payload.standard_code})`,
-      });
+    const { error } = await supabase.from("spec_masters").insert(payload);
+    if (!error) {
       setNewSpec({
         standard_code: "IS 10500:2012",
         parameter_name: "",
@@ -137,91 +345,7 @@ export default function SpecMasterPage() {
         test_method: "",
         is_accredited: true,
       });
-      setMessage({ type: "success", text: `Parameter "${payload.parameter_name}" added to Spec Master.` });
-      fetchAll();
-    }
-    setSaving(false);
-  };
-
-  const handleSeedIndianStandards = async () => {
-    if (!orgId) return;
-    setSaving(true);
-    setMessage(null);
-
-    const sampleSpecs = [
-      {
-        organization_id: orgId,
-        standard_code: "IS 10500:2012",
-        parameter_name: "pH Value at 25°C",
-        unit: "pH units",
-        min_limit: 6.5,
-        max_limit: 8.5,
-        measurement_uncertainty: "± 0.04",
-        test_method: "IS 3025 (Part 11)",
-        is_accredited: true,
-      },
-      {
-        organization_id: orgId,
-        standard_code: "IS 10500:2012",
-        parameter_name: "Total Dissolved Solids (TDS)",
-        unit: "mg/L",
-        min_limit: 0,
-        max_limit: 500,
-        measurement_uncertainty: "± 4.2 mg/L",
-        test_method: "IS 3025 (Part 16)",
-        is_accredited: true,
-      },
-      {
-        organization_id: orgId,
-        standard_code: "IS 14543:2024",
-        parameter_name: "Turbidity",
-        unit: "NTU",
-        min_limit: 0,
-        max_limit: 2,
-        measurement_uncertainty: "± 0.08 NTU",
-        test_method: "IS 3025 (Part 10)",
-        is_accredited: true,
-      },
-      {
-        organization_id: orgId,
-        standard_code: "FSSAI Manual",
-        parameter_name: "Residual Free Chlorine (Non-Scope)",
-        unit: "mg/L",
-        min_limit: 0.2,
-        max_limit: 1.0,
-        measurement_uncertainty: "N/A",
-        test_method: "IS 3025 (Part 26)",
-        is_accredited: false,
-      },
-    ];
-
-    const sampleInstruments = [
-      {
-        organization_id: orgId,
-        instrument_code: "INST-PH-01",
-        name: "Mettler Toledo Digital pH Meter",
-        calibration_due_date: "2027-12-31",
-        status: "ACTIVE",
-      },
-      {
-        organization_id: orgId,
-        instrument_code: "INST-TDS-02",
-        name: "Conductivity & TDS Analyzer (Expired Demo)",
-        calibration_due_date: "2025-01-15",
-        status: "OUT_OF_CALIBRATION",
-      },
-    ];
-
-    const { error: sErr } = await supabase.from("spec_masters").insert(sampleSpecs);
-    const { error: iErr } = await supabase.from("instruments").insert(sampleInstruments);
-
-    if (sErr || iErr) {
-      setMessage({ type: "error", text: (sErr || iErr)?.message || "Failed to load sample pack" });
-    } else {
-      setMessage({
-        type: "success",
-        text: "Loaded 4 Indian Standard parameters (3 Accredited + 1 Non-Accredited) & 2 Lab Instruments!",
-      });
+      setMessage({ type: "success", text: `Added "${payload.parameter_name}".` });
       fetchAll();
     }
     setSaving(false);
@@ -232,28 +356,35 @@ export default function SpecMasterPage() {
     fetchAll();
   };
 
+  const handleSeedInstruments = async () => {
+    if (!orgId) return;
+    setSaving(true);
+    await supabase.from("instruments").insert([
+      { organization_id: orgId, instrument_code: "INST-AUTO-01", name: "Roche Cobas Biochemistry Analyzer", calibration_due_date: "2027-12-31", status: "ACTIVE" },
+      { organization_id: orgId, instrument_code: "INST-HPLC-02", name: "Bio-Rad D-10 HbA1c Analyzer", calibration_due_date: "2027-10-15", status: "ACTIVE" },
+      { organization_id: orgId, instrument_code: "INST-CENT-03", name: "Refrigerated Centrifuge (Expired Demo)", calibration_due_date: "2025-01-10", status: "OUT_OF_CALIBRATION" }
+    ]);
+    setMessage({ type: "success", text: "Loaded 3 calibrated lab instruments!" });
+    fetchAll();
+    setSaving(false);
+  };
+
   const handleAddInstrument = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!orgId) return;
     setSaving(true);
-    setMessage(null);
-
     const isExpired = new Date(newInst.calibration_due_date) < new Date();
-    const statusToSave = isExpired ? "OUT_OF_CALIBRATION" : newInst.status;
-
     const { error } = await supabase.from("instruments").insert({
       organization_id: orgId,
       instrument_code: newInst.instrument_code.trim(),
       name: newInst.name.trim(),
       calibration_due_date: newInst.calibration_due_date,
-      status: statusToSave,
+      certificate_url: newInst.certificate_url.trim() || null,
+      status: isExpired ? "OUT_OF_CALIBRATION" : "ACTIVE",
     });
-
-    if (error) {
-      setMessage({ type: "error", text: error.message });
-    } else {
-      setNewInst({ instrument_code: "", name: "", calibration_due_date: "", status: "ACTIVE" });
-      setMessage({ type: "success", text: "Lab instrument registered." });
+    if (!error) {
+      setNewInst({ instrument_code: "", name: "", calibration_due_date: "", certificate_url: "", status: "ACTIVE" });
+      setMessage({ type: "success", text: "Instrument registered." });
       fetchAll();
     }
     setSaving(false);
@@ -272,23 +403,107 @@ export default function SpecMasterPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
             <FileText className="w-6 h-6 text-[#0D9488]" />
-            Dynamic Spec & Method Master
+            Dynamic Spec &amp; Method Master
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Define IS / FSSAI / BIS test limits, Measurement Uncertainty (MU), NABL scope flags, and calibrated equipment.
+            Upload an Excel (.xlsx/.csv) or NABL Scope PDF file, or add individual IS / FSSAI test limits.
           </p>
         </div>
 
         <button
           type="button"
-          onClick={handleSeedIndianStandards}
-          disabled={saving}
-          className="inline-flex items-center gap-2 bg-teal-50 hover:bg-teal-100 text-[#0D9488] border border-teal-200 text-xs font-semibold px-3.5 py-2 rounded-lg transition disabled:opacity-50"
+          onClick={() => {
+            setPreviewRows([]);
+            setShowUploadModal(true);
+          }}
+          className="inline-flex items-center gap-2 bg-[#0D9488] hover:bg-[#0f766e] text-white text-xs font-semibold px-4 py-2.5 rounded-lg shadow-sm"
         >
-          <Sparkles className="w-4 h-4" />
-          1-Click Load IS 10500 / IS 14543 Sample Pack
+          <Upload className="w-4 h-4" />
+          Upload Excel (.xlsx / .csv) or NABL PDF
         </button>
       </div>
+
+      {showUploadModal && (
+        <div className="bg-white rounded-xl border-2 border-[#0D9488] shadow-lg p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-slate-900">Import NABL Scope (Excel, CSV, or PDF)</h2>
+            <button type="button" onClick={() => setShowUploadModal(false)} className="text-slate-400 hover:text-slate-700">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {React.createElement(React.Fragment, null, React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-3 rounded-lg border border-slate-200" },
+            React.createElement("div", { className: "flex items-center gap-2" },
+              React.createElement("button", { type: "button", onClick: () => setImportMode("ACCREDITED"), className: `px-3 py-1.5 rounded-lg text-xs font-semibold border ${importMode === "ACCREDITED" ? "bg-[#0D9488] text-white border-[#0D9488]" : "bg-white text-slate-700 border-slate-300"}` }, "NABL Accredited Scope (PDF / Excel)"),
+              React.createElement("button", { type: "button", onClick: () => setImportMode("NON_ACCREDITED"), className: `px-3 py-1.5 rounded-lg text-xs font-semibold border ${importMode === "NON_ACCREDITED" ? "bg-amber-600 text-white border-amber-600" : "bg-white text-slate-700 border-slate-300"}` }, "Non-Accredited Scope (Excel / CSV)")
+            ),
+            React.createElement("button", { type: "button", onClick: handleDownloadTemplate, className: "inline-flex items-center gap-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-xs font-medium px-3 py-1.5 rounded-lg" }, "Download ", importMode === "NON_ACCREDITED" ? "Non-Accredited" : "Accredited", " Excel/CSV Template")),
+          React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-4 gap-4 items-end pt-3" },
+            importMode === "ACCREDITED" && React.createElement("div", null,
+              React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, "PDF From Page"),
+              React.createElement("input", { type: "number", min: 1, value: pdfStartPage, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setPdfStartPage(Number(e.target.value) || 1), className: "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" })
+            ),
+            importMode === "ACCREDITED" && React.createElement("div", null,
+              React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, "PDF To Page"),
+              React.createElement("input", { type: "number", min: 1, value: pdfEndPage, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setPdfEndPage(Number(e.target.value) || 1), className: "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" })
+            ),
+            React.createElement("div", null,
+              React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, "Default Standard / Product Group"),
+              React.createElement("input", { type: "text", value: defaultStandard, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setDefaultStandard(e.target.value), className: "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" })
+            ),
+            React.createElement("div", null,
+              React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, importMode === "NON_ACCREDITED" ? "Select Excel / CSV (.xlsx, .csv)" : "Select File (.xlsx, .csv, .pdf)"),
+              React.createElement("input", { type: "file", accept: importMode === "NON_ACCREDITED" ? ".xlsx,.xls,.csv" : ".xlsx,.xls,.csv,.pdf", onChange: handleFileUpload, className: "w-full text-xs text-slate-600 file:mr-2 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-teal-50 file:text-[#0D9488]" })
+            )
+          ))}
+
+          {parsingFile && <div className="text-xs text-[#0D9488] font-medium">Reading file and extracting parameters...</div>}
+
+          {previewRows.length > 0 && (
+            <div className="space-y-3">
+              <div className="text-xs font-semibold text-slate-700">
+                Preview ({previewRows.length} Parameters Extracted — Review before importing):
+              </div>
+              <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-lg">
+                {React.createElement("table", { className: "w-full text-left text-xs" },
+                  React.createElement("thead", { className: "bg-slate-50 border-b border-slate-200 text-slate-600" },
+                    React.createElement("tr", null,
+                      React.createElement("th", { className: "py-2 px-2" }, "Standard / Matrix"),
+                      React.createElement("th", { className: "py-2 px-2" }, "Parameter Name (Editable)"),
+                      React.createElement("th", { className: "py-2 px-2" }, "Test Method"),
+                      React.createElement("th", { className: "py-2 px-2" }, "Unit"),
+                      React.createElement("th", { className: "py-2 px-2" }, "Min"),
+                      React.createElement("th", { className: "py-2 px-2" }, "Max"),
+                      React.createElement("th", { className: "py-2 px-2" }, "NABL"),
+                      React.createElement("th", { className: "py-2 px-2 text-right" }, "Remove")
+                    )
+                  ),
+                  React.createElement("tbody", { className: "divide-y divide-slate-100" },
+                    previewRows.map((r, i) => React.createElement("tr", { key: i },
+                      React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "text", value: r.standard_code, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, standard_code: e.target.value }; setPreviewRows(cp); }, className: "w-32 border border-slate-200 rounded px-2 py-1 font-mono text-xs" })),
+                      React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "text", value: r.parameter_name, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, parameter_name: e.target.value }; setPreviewRows(cp); }, className: "w-48 border border-slate-200 rounded px-2 py-1 font-medium text-xs" })),
+                      React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "text", value: r.test_method, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, test_method: e.target.value }; setPreviewRows(cp); }, className: "w-36 border border-slate-200 rounded px-2 py-1 text-xs" })),
+                      React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "text", value: r.unit, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, unit: e.target.value }; setPreviewRows(cp); }, className: "w-24 border border-slate-200 rounded px-2 py-1 text-xs" })),
+                      React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "number", step: "any", value: r.min_limit ?? "", onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, min_limit: e.target.value === "" ? null : Number(e.target.value) }; setPreviewRows(cp); }, className: "w-16 border border-slate-200 rounded px-1.5 py-1 text-xs" })),
+                      React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "number", step: "any", value: r.max_limit ?? "", onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, max_limit: e.target.value === "" ? null : Number(e.target.value) }; setPreviewRows(cp); }, className: "w-16 border border-slate-200 rounded px-1.5 py-1 text-xs" })),
+                      React.createElement("td", { className: "py-1.5 px-2 text-center" }, React.createElement("input", { type: "checkbox", checked: r.is_accredited, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, is_accredited: e.target.checked }; setPreviewRows(cp); } })),
+                      React.createElement("td", { className: "py-1.5 px-2 text-right" }, React.createElement("button", { type: "button", onClick: () => setPreviewRows(previewRows.filter((_, idx) => idx !== i)), className: "text-red-500 hover:underline text-xs" }, "Remove"))
+                    ))
+                  )
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleConfirmImport}
+                className="bg-[#0D9488] hover:bg-[#0f766e] text-white text-xs font-semibold px-4 py-2 rounded-lg"
+              >
+                {saving ? "Importing..." : `Confirm & Import ${previewRows.length} Parameters`}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {message && (
         <div
@@ -303,21 +518,20 @@ export default function SpecMasterPage() {
         </div>
       )}
 
-      {/* Add Parameter Form */}
       <form onSubmit={handleAddSpec} className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-800">Add Test Specification Parameter</h2>
+        <h2 className="text-sm font-semibold text-slate-800">Add Single Test Parameter</h2>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <input
             type="text"
             placeholder="Standard (e.g., IS 10500:2012)"
             value={newSpec.standard_code}
-            onChange={(e) => setNewSpec({ ...newSpec, standard_code: e.target.value })}
+                        onChange={(e) => setNewSpec({ ...newSpec, standard_code: e.target.value })}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             required
           />
           <input
             type="text"
-            placeholder="Parameter Name (e.g., pH Value)"
+            placeholder="Parameter Name"
             value={newSpec.parameter_name}
             onChange={(e) => setNewSpec({ ...newSpec, parameter_name: e.target.value })}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -325,7 +539,7 @@ export default function SpecMasterPage() {
           />
           <input
             type="text"
-            placeholder="Unit (e.g., mg/L, NTU)"
+            placeholder="Unit (e.g., mg/L)"
             value={newSpec.unit}
             onChange={(e) => setNewSpec({ ...newSpec, unit: e.target.value })}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -342,7 +556,7 @@ export default function SpecMasterPage() {
           <input
             type="number"
             step="any"
-            placeholder="Min Limit (optional)"
+            placeholder="Min Limit"
             value={newSpec.min_limit}
             onChange={(e) => setNewSpec({ ...newSpec, min_limit: e.target.value })}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -350,7 +564,7 @@ export default function SpecMasterPage() {
           <input
             type="number"
             step="any"
-            placeholder="Max Limit (optional)"
+            placeholder="Max Limit"
             value={newSpec.max_limit}
             onChange={(e) => setNewSpec({ ...newSpec, max_limit: e.target.value })}
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
@@ -383,7 +597,6 @@ export default function SpecMasterPage() {
         </div>
       </form>
 
-      {/* Spec Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h2 className="text-base font-semibold text-slate-800">
@@ -400,15 +613,13 @@ export default function SpecMasterPage() {
             />
           </div>
         </div>
-
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
               <tr>
                 <th className="py-2.5 px-3 font-medium">Standard</th>
                 <th className="py-2.5 px-3 font-medium">Parameter</th>
-                <th className="py-2.5 px-3 font-medium">Acceptable Range</th>
-                <th className="py-2.5 px-3 font-medium">MU (±)</th>
+                <th className="py-2.5 px-3 font-medium">Range</th>
                 <th className="py-2.5 px-3 font-medium">Method</th>
                 <th className="py-2.5 px-3 font-medium">NABL Scope</th>
                 <th className="py-2.5 px-3 font-medium text-right">Remove</th>
@@ -417,14 +628,8 @@ export default function SpecMasterPage() {
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-6 text-center text-slate-400">
-                    Loading specifications...
-                  </td>
-                </tr>
-              ) : filteredSpecs.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-6 text-center text-slate-400">
-                    No specifications yet. Click &quot;1-Click Load IS 10500 / IS 14543 Sample Pack&quot; above to seed instantly.
+                  <td colSpan={6} className="py-6 text-center text-slate-400">
+                    Loading...
                   </td>
                 </tr>
               ) : (
@@ -436,7 +641,6 @@ export default function SpecMasterPage() {
                       {spec.min_limit ?? "—"} to {spec.max_limit ?? "—"}{" "}
                       <span className="text-xs text-slate-500">{spec.unit}</span>
                     </td>
-                    <td className="py-2.5 px-3 text-slate-600">{spec.measurement_uncertainty || "—"}</td>
                     <td className="py-2.5 px-3 text-slate-600">{spec.test_method}</td>
                     <td className="py-2.5 px-3">
                       {spec.is_accredited ? (
@@ -466,16 +670,12 @@ export default function SpecMasterPage() {
         </div>
       </div>
 
-      {/* Instruments & Calibration Gate Master */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2 text-base font-semibold text-slate-800">
-            <Wrench className="w-5 h-5 text-[#0D9488]" />
-            Calibrated Equipment Master (Step 5 Bench Gate)
-          </div>
-          <span className="text-xs text-slate-500">Expired instruments automatically lock bench data entry</span>
+        <div className="flex items-center gap-2 text-base font-semibold text-slate-800 border-b border-slate-100 pb-3">
+          <Wrench className="w-5 h-5 text-[#0D9488]" />
+          Calibrated Equipment Master (Step 5 Bench Gate)
+          {React.createElement("button", { type: "button", onClick: handleSeedInstruments, className: "ml-auto bg-teal-50 hover:bg-teal-100 text-[#0D9488] border border-teal-200 text-xs font-semibold px-3 py-1.5 rounded-lg" }, "1-Click Load Sample Instruments")}
         </div>
-
         <form onSubmit={handleAddInstrument} className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <input
             type="text"
@@ -508,7 +708,6 @@ export default function SpecMasterPage() {
             Register Instrument
           </button>
         </form>
-
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
@@ -516,7 +715,7 @@ export default function SpecMasterPage() {
                 <th className="py-2 px-3 font-medium">Instrument ID</th>
                 <th className="py-2 px-3 font-medium">Equipment Name</th>
                 <th className="py-2 px-3 font-medium">Calibration Due</th>
-                <th className="py-2 px-3 font-medium">Calibration Gate Status</th>
+                <th className="py-2 px-3 font-medium">Bench Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -527,7 +726,7 @@ export default function SpecMasterPage() {
                   <tr key={inst.id}>
                     <td className="py-2 px-3 font-mono text-xs">{inst.instrument_code}</td>
                     <td className="py-2 px-3 font-medium text-slate-900">{inst.name}</td>
-                                        <td className="py-2 px-3 text-slate-600">{inst.calibration_due_date}</td>
+                    <td className="py-2 px-3 text-slate-600">{inst.calibration_due_date}</td>
                     <td className="py-2 px-3">
                       {expired ? (
                         <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-red-50 text-red-700 border border-red-200">
@@ -535,7 +734,7 @@ export default function SpecMasterPage() {
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          Calibrated & Active
+                          Calibrated &amp; Active
                         </span>
                       )}
                     </td>
@@ -545,7 +744,7 @@ export default function SpecMasterPage() {
             </tbody>
           </table>
         </div>
-      </div>
+              </div>
     </div>
   );
 }

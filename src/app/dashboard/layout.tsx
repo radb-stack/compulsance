@@ -7,6 +7,7 @@ import {
   LogOut,
   Menu,
   Building2,
+  Users,
   FileText,
   Package,
   FlaskConical,
@@ -27,13 +28,14 @@ import {
 import { cn } from "@/lib/utils";
 
 const navItems = [
-  { name: "Org & Regulatory Profile", href: "/dashboard/org-profile", icon: Building2 },
-  { name: "Spec & Method Master", href: "/dashboard/specs", icon: FileText },
-  { name: "Sample Inwarding & ULR", href: "/dashboard/samples", icon: Package },
-  { name: "Blind Testing Bench", href: "/dashboard/bench", icon: FlaskConical },
-  { name: "TM Review & E-Sign", href: "/dashboard/review", icon: ShieldCheck },
-  { name: "Statutory Portal & COA", href: "/dashboard/portal", icon: Barcode },
-  { name: "Archival & Audit Vault", href: "/dashboard/vault", icon: Archive },
+  { key: "org-profile", name: "Org & Regulatory Profile", href: "/dashboard/org-profile", icon: Building2 },
+  { key: "clients", name: "Customer & Client Master", href: "/dashboard/clients", icon: Users },
+  { key: "specs", name: "Spec & Method Master", href: "/dashboard/specs", icon: FileText },
+  { key: "samples", name: "Sample Inwarding & ULR", href: "/dashboard/samples", icon: Package },
+  { key: "bench", name: "Blind Testing Bench", href: "/dashboard/bench", icon: FlaskConical },
+  { key: "review", name: "TM Review & E-Sign", href: "/dashboard/review", icon: ShieldCheck },
+  { key: "portal", name: "Statutory Portal & COA", href: "/dashboard/portal", icon: Barcode },
+  { key: "vault", name: "Archival & Audit Vault", href: "/dashboard/vault", icon: Archive },
 ];
 
 export default function DashboardLayout({
@@ -98,7 +100,11 @@ export default function DashboardLayout({
         </div>
 
         <nav className="mt-6 px-3 space-y-1">
-          {navItems.map((item) => {
+          {navItems.filter((item) => {
+    const allowed = (session.profile as { allowed_modules?: string[] } | undefined)?.allowed_modules;
+    if (!allowed || allowed.length === 0 || session.profile?.role === "ADMIN") return true;
+    return allowed.includes(item.key);
+  }).map((item) => {
             const Icon = item.icon;
             const isActive = pathname === item.href;
             return (

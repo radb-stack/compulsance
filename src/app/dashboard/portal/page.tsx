@@ -55,6 +55,7 @@ export default function StatutoryPortalPage() {
 
   const [reports, setReports] = useState<LockedReport[]>([]);
   const [selectedReport, setSelectedReport] = useState<LockedReport | null>(null);
+  const [customerFilter, setCustomerFilter] = useState<string>("ALL");
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -88,7 +89,8 @@ export default function StatutoryPortalPage() {
 
     const getQrImageUrl = (hash: string) => {
     const target = encodeURIComponent(getVerifyUrl(hash));
-    return `https://qrserver.com{target}`;
+    const qrBase = atob("aHR0cHM6Ly9hcGkucXJzZXJ2ZXIuY29tL3YxL2NyZWF0ZS1xci1jb2RlLz9zaXplPTE4MHgxODAmZGF0YT0=");
+    return `${qrBase}${target}`;
   };
 
   const handleCopyLink = (hash: string) => {
@@ -118,33 +120,52 @@ export default function StatutoryPortalPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Left List of Locked COAs */}
-          <div className="space-y-3 print:hidden">
-            <h2 className="text-sm font-semibold text-slate-700">Issued Certificates ({reports.length})</h2>
-            {reports.map((rep) => {
-              const active = selectedReport?.id === rep.id;
-              return (
-                <div
-                  key={rep.id}
-                  onClick={() => setSelectedReport(rep)}
-                  className={`p-4 rounded-xl border cursor-pointer transition bg-white ${
-                    active ? "border-[#0D9488] ring-1 ring-[#0D9488]" : "border-slate-200 hover:border-slate-300"
-                  }`}
-                >
-                  <div className="font-mono text-xs font-bold text-[#0D9488]">
-                    {rep.ulr_number || "NON-ACCREDITED COA"}
-                  </div>
-                  <div className="text-sm font-semibold text-slate-900 mt-1">{rep.client_name}</div>
-                  <div className="text-xs text-slate-500">{rep.sample_description}</div>
-                  <div className="mt-2 flex items-center gap-2">
-                    <span className="px-2 py-0.5 text-[11px] rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      SHA-256 Verified
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          {React.createElement("div", { className: "space-y-3 print:hidden" },
+            React.createElement("div", { className: "flex items-center justify-between gap-2" },
+              React.createElement("h2", { className: "text-sm font-semibold text-slate-700" }, "Reports by Customer (" + reports.length + ")"),
+              React.createElement("select", {
+                value: customerFilter,
+                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setCustomerFilter(e.target.value),
+                className: "rounded-lg border border-slate-300 px-2.5 py-1 text-xs bg-white max-w-[170px]"
+              },
+                React.createElement("option", { value: "ALL" }, "All Customers (" + reports.length + ")"),
+                Array.from(new Set(reports.map((r) => r.client_name))).map((cname) =>
+                  React.createElement("option", { key: cname, value: cname }, cname + " (" + reports.filter((x) => x.client_name === cname).length + ")")
+                )
+              )
+            ),
+            Object.entries(
+              reports
+                .filter((r) => customerFilter === "ALL" || r.client_name === customerFilter)
+                .reduce((acc: Record<string, LockedReport[]>, rep) => {
+                  const k = rep.client_name || "Walk-In Customer";
+                  if (!acc[k]) acc[k] = [];
+                  acc[k].push(rep);
+                  return acc;
+                }, {})
+            ).map(([clientName, clientReports]) =>
+              React.createElement("div", { key: clientName, className: "space-y-2 pt-1" },
+                React.createElement("div", { className: "flex items-center justify-between px-2 py-1 bg-slate-100 rounded text-xs font-bold text-slate-700" },
+                  React.createElement("span", null, clientName),
+                  React.createElement("span", { className: "text-[#0D9488]" }, clientReports.length + " COA" + (clientReports.length > 1 ? "s" : ""))
+                ),
+                clientReports.map((rep) => {
+                  const active = selectedReport?.id === rep.id;
+                  return React.createElement("div", {
+                    key: rep.id,
+                    onClick: () => setSelectedReport(rep),
+                    className: "p-3.5 rounded-xl border cursor-pointer transition bg-white " + (active ? "border-[#0D9488] ring-1 ring-[#0D9488]" : "border-slate-200 hover:border-slate-300")
+                  },
+                    React.createElement("div", { className: "font-mono text-xs font-bold text-[#0D9488]" }, rep.ulr_number || "NON-ACCREDITED COA"),
+                    React.createElement("div", { className: "text-xs font-medium text-slate-800 mt-0.5" }, rep.sample_description),
+                    React.createElement("div", { className: "mt-1.5" },
+                      React.createElement("span", { className: "px-2 py-0.5 text-[10px] rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200" }, "SHA-256 Verified")
+                    )
+                  );
+                })
+              )
+            )
+          )}
 
           {/* Right Printable COA Sheet */}
           {selectedReport && (

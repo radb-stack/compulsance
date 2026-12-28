@@ -45,6 +45,7 @@ export default function SampleInwardingPage() {
   const userId = session?.profile?.id;
 
   const [specs, setSpecs] = useState<SpecMaster[]>([]);
+  const [clients, setClients] = useState<{ id: string; client_code: string; company_name: string; address: string | null }[]>([]);
   const [samples, setSamples] = useState<SampleRecord[]>([]);
   const [selectedSpecIds, setSelectedSpecIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -52,6 +53,7 @@ export default function SampleInwardingPage() {
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const [form, setForm] = useState({
+    client_id: "",
     client_name: "",
     client_address: "",
     sample_description: "",
@@ -63,7 +65,7 @@ export default function SampleInwardingPage() {
   const loadData = async () => {
     if (!orgId) return;
     setLoading(true);
-    const [{ data: specList }, { data: sampleList }] = await Promise.all([
+    const [{ data: specList }, { data: sampleList }, { data: clientList }] = await Promise.all([
       supabase
         .from("spec_masters")
         .select("id, standard_code, parameter_name, unit, is_accredited")
@@ -74,9 +76,11 @@ export default function SampleInwardingPage() {
         .select("*")
         .eq("organization_id", orgId)
         .order("created_at", { ascending: false }),
+      supabase.from("clients").select("id, client_code, company_name, address").eq("organization_id", orgId).order("company_name"),
     ]);
     if (specList) setSpecs(specList as SpecMaster[]);
     if (sampleList) setSamples(sampleList as SampleRecord[]);
+    if (clientList) setClients(clientList as any);
     setLoading(false);
   };
 
@@ -133,6 +137,7 @@ export default function SampleInwardingPage() {
           organization_id: orgId,
           ulr_number: ulr,
           blind_sample_code: blindCode,
+          client_id: form.client_id || null,
           client_name: form.client_name.trim(),
           client_address: form.client_address.trim() || null,
           sample_description: form.sample_description.trim(),
@@ -183,6 +188,7 @@ export default function SampleInwardingPage() {
       }
 
       setForm({
+        client_id: "",
         client_name: "",
         client_address: "",
         sample_description: "",
@@ -239,14 +245,27 @@ export default function SampleInwardingPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Client / Manufacturer Name *</label>
-            <input
-              type="text"
-              placeholder="e.g., Kaveri Packaged Beverages Pvt Ltd"
-              value={form.client_name}
-              onChange={(e) => setForm({ ...form, client_name: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-              required
-            />
+            {React.createElement("div", { className: "space-y-1.5" },
+    clients.length > 0 && React.createElement("select", {
+      value: form.client_id,
+      onChange: (e: React.ChangeEvent<HTMLSelectElement>) => {
+        const chosen = clients.find((c) => c.id === e.target.value);
+        setForm({ ...form, client_id: e.target.value, client_name: chosen ? chosen.company_name : form.client_name, client_address: chosen?.address || form.client_address });
+      },
+      className: "w-full rounded-lg border border-teal-300 bg-teal-50/40 px-3 py-1.5 text-xs font-medium text-slate-800"
+    },
+      React.createElement("option", { value: "" }, "-- Quick-Pick Registered Customer (or type below) --"),
+      clients.map((c) => React.createElement("option", { key: c.id, value: c.id }, c.client_code + " — " + c.company_name))
+    ),
+    React.createElement("input", {
+      type: "text",
+      placeholder: "Client / Sponsor Name *",
+      value: form.client_name,
+      onChange: (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, client_name: e.target.value }),
+      className: "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm",
+      required: true
+    })
+  )}
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Sample Description & Matrix *</label>

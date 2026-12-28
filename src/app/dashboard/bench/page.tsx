@@ -300,22 +300,22 @@ export default function BlindBenchPage() {
 
                         <div>
                           <label className="block text-xs font-medium text-slate-700 mb-1">Calibrated Instrument</label>
-                          <select
-                            value={row.instrument_id || ""}
-                            onChange={(e) => {
-                              const copy = [...rows];
-                              copy[rowIdx] = { ...row, instrument_id: e.target.value };
-                              setRows(copy);
-                            }}
-                            className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
-                          >
-                            <option value="">-- Select Equipment --</option>
-                            {instruments.map((inst) => (
-                              <option key={inst.id} value={inst.id}>
-                                {inst.instrument_code} - {inst.name}
-                              </option>
-                            ))}
-                          </select>
+                          {instruments.length > 0
+                            ? React.createElement("select", {
+                                value: row.instrument_id || "",
+                                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setRows(rows.map((r) => (r.id === row.id ? { ...r, instrument_id: e.target.value } : r))),
+                                className: "w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                              },
+                                React.createElement("option", { value: "" }, "-- Select Equipment --"),
+                                instruments.map((inst) => React.createElement("option", { key: inst.id, value: inst.id }, inst.instrument_code, " — ", inst.name, " (Due: ", inst.calibration_due_date, ")"))
+                              )
+                            : React.createElement("input", {
+                                type: "text",
+                                placeholder: "Enter Instrument ID (or add in Step 3)",
+                                value: row.instrument_id || "",
+                                onChange: (e: React.ChangeEvent<HTMLInputElement>) => setRows(rows.map((r) => (r.id === row.id ? { ...r, instrument_id: e.target.value } : r))),
+                                className: "w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                              })}
                         </div>
 
                         <div>

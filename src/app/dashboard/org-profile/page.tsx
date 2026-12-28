@@ -3,28 +3,46 @@
 import React, { useEffect, useState } from "react";
 import { useAuth } from "@/components/auth-provider";
 import { createBrowserClient } from "@supabase/ssr";
-import { Building2, ShieldCheck, Users, Save, CheckCircle2, AlertCircle } from "lucide-react";
+import {
+  Building2,
+  Save,
+  ShieldCheck,
+  KeyRound,
+  CheckCircle2,
+  AlertCircle,
+  Upload,
+  RefreshCw,
+  Clock,
+  X,
+} from "lucide-react";
 
-type Organization = {
-  id: string;
-  name: string;
-  compliance_mode: "NABL_FSSAI" | "PHARMA_CDSCO";
-  nabl_cert_no: string | null;
-  fssai_license_no: string | null;
-  cdsco_reg_no: string | null;
-  ulr_format: "16-char" | "17-char" | "26-char";
-  is_mobile_lab: boolean;
-  subdomain_slug: string | null;
-  transition_deadline: string | null;
-};
-
+const ALL_MODULES = [
+  { key: "org-profile", label: "Org Profile" },
+  { key: "clients", label: "Clients" },
+  { key: "specs", label: "Spec Master" },
+  { key: "samples", label: "Inwarding" },
+  { key: "bench", label: "Bench" },
+  { key: "review", label: "TM Review" },
+  { key: "portal", label: "COA Portal" },
+  { key: "vault", label: "Audit Vault" },
+];
 type StaffMember = {
   id: string;
   full_name: string;
   email: string;
-  role: "ADMIN" | "TECHNICAL_MANAGER" | "ANALYST" | "QA_HEAD";
+  role: string;
   esign_pin_hash: string | null;
   is_active: boolean;
+  allowed_modules?: string[] | null;
+  password_updated_at?: string | null;
+  pin_updated_at?: string | null;
+};
+
+type PendingCert = {
+  cert_no: string;
+  issue_date: string;
+  valid_until: string;
+  legal_entity_name: string;
 };
 
 export default function OrgProfilePage() {
@@ -34,122 +52,374 @@ export default function OrgProfilePage() {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
   );
 
+  const orgId = session?.profile?.organization_id || session?.organization?.id;
+  const userId = session?.profile?.id;
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [parsingCert, setParsingCert] = useState(false);
+  const [showRenewModal, setShowRenewModal] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
-  const [org, setOrg] = useState<Organization | null>(null);
+
+  const [form, setForm] = useState({
+    name: "",
+    legal_entity_name: "",
+    nabl_cert_no: "",
+    nabl_issue_date: "",
+    nabl_valid_until: "",
+    fssai_license_no: "",
+    cdsco_reg_no: "",
+    ulr_format: "18-char",
+    is_mobile_lab: false,
+  });
+
+  const [pendingCert, setPendingCert] = useState<PendingCert | null>(null);
+  const [renewForm, setRenewForm] = useState({
+    legal_entity_name: "",
+    cert_no: "",
+    issue_date: "",
+    valid_until: "",
+  });
+
   const [staff, setStaff] = useState<StaffMember[]>([]);
+  const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
+  const [newPasswordInput, setNewPasswordInput] = useState("");
+  const [newStaff, setNewStaff] = useState({ full_name: "", email: "", default_password: "", role: "ANALYST", esign_pin: "", allowed_modules: ["samples", "bench"] as string[] });
+
+  const parseDmyToIso = (raw: string): string => {
+    const m = raw.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+    if (!m) return "";
+    return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  };
 
   useEffect(() => {
     async function loadData() {
-      const orgId = session?.profile?.organization_id || session?.organization?.id;
-      if (!orgId) {
-        setLoading(false);
-        return;
+      if (!orgId) return;
+      setLoading(true);
+      const [{ data: orgData }, { data: staffData }] = await Promise.all([
+        supabase.from("organizations").select("*").eq("id", orgId).single(),
+        supabase
+          .from("user_profiles")
+          .select("id, full_name, email, role, esign_pin_hash, is_active, allowed_modules, password_updated_at, pin_updated_at")
+          .eq("organization_id", orgId)
+          .order("created_at", { ascending: true }),
+      ]);
+
+      if (orgData) {
+        const todayIso = new Date().toISOString().slice(0, 10);
+        if (orgData.pending_nabl_cert_no && orgData.pending_nabl_issue_date && orgData.pending_nabl_issue_date <= todayIso) {
+          await supabase
+            .from("organizations")
+            .update({
+              nabl_cert_no: orgData.pending_nabl_cert_no,
+              nabl_issue_date: orgData.pending_nabl_issue_date,
+              nabl_valid_until: orgData.pending_nabl_valid_until,
+              pending_nabl_cert_no: null,
+              pending_nabl_issue_date: null,
+              pending_nabl_valid_until: null,
+            })
+            .eq("id", orgId);
+
+          setForm({
+            name: orgData.name || "",
+            legal_entity_name: orgData.legal_entity_name || "",
+            nabl_cert_no: orgData.pending_nabl_cert_no,
+            nabl_issue_date: orgData.pending_nabl_issue_date,
+            nabl_valid_until: orgData.pending_nabl_valid_until || "",
+            fssai_license_no: orgData.fssai_license_no || "",
+            cdsco_reg_no: orgData.cdsco_reg_no || "",
+            ulr_format: orgData.ulr_format || "18-char",
+            is_mobile_lab: Boolean(orgData.is_mobile_lab),
+          });
+          setPendingCert(null);
+          setMessage({
+            type: "success",
+            text: `Scheduled renewal certificate (${orgData.pending_nabl_cert_no}) is now active!`,
+          });
+        } else {
+          setForm({
+            name: orgData.name || "",
+            legal_entity_name: orgData.legal_entity_name || "",
+            nabl_cert_no: orgData.nabl_cert_no || "",
+            nabl_issue_date: orgData.nabl_issue_date || "",
+            nabl_valid_until: orgData.nabl_valid_until || "",
+            fssai_license_no: orgData.fssai_license_no || "",
+            cdsco_reg_no: orgData.cdsco_reg_no || "",
+            ulr_format: orgData.ulr_format || "18-char",
+            is_mobile_lab: Boolean(orgData.is_mobile_lab),
+          });
+          if (orgData.pending_nabl_cert_no) {
+            setPendingCert({
+              cert_no: orgData.pending_nabl_cert_no,
+              issue_date: orgData.pending_nabl_issue_date || "",
+              valid_until: orgData.pending_nabl_valid_until || "",
+              legal_entity_name: orgData.legal_entity_name || "",
+            });
+          }
+        }
       }
-
-      const { data: orgData } = await supabase
-        .from("organizations")
-        .select("*")
-        .eq("id", orgId)
-        .single();
-
-      if (orgData) setOrg(orgData as Organization);
-
-      const { data: staffData } = await supabase
-        .from("user_profiles")
-        .select("id, full_name, email, role, esign_pin_hash, is_active")
-        .eq("organization_id", orgId)
-        .order("created_at", { ascending: true });
-
       if (staffData) setStaff(staffData as StaffMember[]);
       setLoading(false);
     }
     loadData();
-  }, [session]);
+  }, [orgId]);
+  const loadScript = (src: string) =>
+    new Promise<void>((resolve, reject) => {
+      if (document.querySelector(`script[src="${src}"]`)) return resolve();
+      const s = document.createElement("script");
+      s.src = src;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error(`Failed to load ${src}`));
+      document.head.appendChild(s);
+    });
 
-  const getUlrPreview = (certNo: string | null, format: string) => {
-    const cleanCert = (certNo || "TC12345").replace(/[^A-Za-z0-9]/g, "").toUpperCase().padEnd(7, "0").slice(0, 7);
-    if (format === "17-char") return `${cleanCert}26000000001F`;
-    if (format === "26-char") return `${cleanCert}26000000001NABL01F`;
-    return `${cleanCert}260000001F`;
+  const extractCertPdfData = async (file: File) => {
+    const pdfBase = atob("aHR0cHM6Ly9jZG5qcy5jbG91ZGZsYXJlLmNvbS9hamF4L2xpYnMvcGRmLmpzLzMuMTEuMTc0");
+    await loadScript(`${pdfBase}/pdf.min.js`);
+    const pdfjsLib = (window as unknown as { pdfjsLib: any }).pdfjsLib;
+    pdfjsLib.GlobalWorkerOptions.workerSrc = `${pdfBase}/pdf.worker.min.js`;
+
+    const buf = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+    const page = await pdf.getPage(1);
+    const content = await page.getTextContent();
+    const text = content.items
+      .map((it: { str: string }) => it.str.trim())
+      .filter(Boolean)
+      .join(" ")
+      .replace(/\s{2,}/g, " ");
+
+    const certMatch =
+      text.match(/Certificate\s*Number\s*:?\s*([A-Z]{2}-\d{4,6}|NABL[A-Z0-9]{10,14})/i) ||
+      text.match(/\b([TCMRPB]C-\d{4,6}|NABL[TCMRPB]\d{4}[A-Z]{2}\d{5})\b/i);
+
+    // 1. Explicit "Name of Legal Entity:" field (standard on NABL certificates)
+    const explicitLegalMatch = text.match(
+      /Name\s*of\s*Legal\s*Entity\s*:?\s*([A-Z0-9\s,\.\(\)\-&]+?)(?=\s+(?:Certificate|Issue|Valid|in\s+the\s+field|ISO|Address|Facility|Signed|Pankaj|Director))/i
+    );
+
+    // 2. Fallback: extract corporate entity from "has been assessed and accredited <LAB_AND_ENTITY> NO./PLOT/BENGALURU..."
+    const accreditedBlockMatch = text.match(
+      /accredited\s+([A-Z0-9\s,\.\(\)\-&]+?)(?=\s+(?:NO\.|PLOT|#|DOOR|SY\.|Survey|BENGALURU|BANGALORE|KARNATAKA|INDIA|for\s+its|in\s+the\s+field))/i
+    );
+
+    let extractedLegalEntity = "";
+    if (explicitLegalMatch?.[1]) {
+      extractedLegalEntity = explicitLegalMatch[1].replace(/,\s*$/, "").trim();
+    } else if (accreditedBlockMatch?.[1]) {
+      const fullBlock = accreditedBlockMatch[1].replace(/,\s*$/, "").trim();
+      // If comma-separated (e.g. "TESTING LABORATORY, UNIT-1, VINIR ENGINEERING LIMITED"), take the corporate entity segment
+      const segments = fullBlock.split(",").map((s: string) => s.trim()).filter(Boolean);
+      extractedLegalEntity = segments.length > 1 ? segments[segments.length - 1] : fullBlock;
+    }
+
+    const issueMatch = text.match(/Issue\s*Date\s*:?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})/i);
+    const validMatch = text.match(/Valid\s*Until\s*:?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})/i);
+
+    return {
+      cert_no: certMatch ? certMatch[1].toUpperCase() : "",
+      legal_entity_name: extractedLegalEntity,
+      issue_date: issueMatch ? parseDmyToIso(issueMatch[1]) : "",
+      valid_until: validMatch ? parseDmyToIso(validMatch[1]) : "",
+      is_mobile: /mobile\s+facility|MFTL/i.test(text),
+    };
+  };
+
+  const handleInitialCertUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setParsingCert(true);
+    setMessage(null);
+    try {
+      const parsed = await extractCertPdfData(file);
+      setForm((prev) => ({
+        ...prev,
+        legal_entity_name: parsed.legal_entity_name || prev.legal_entity_name,
+        nabl_cert_no: parsed.cert_no || prev.nabl_cert_no,
+        nabl_issue_date: parsed.issue_date || prev.nabl_issue_date,
+        nabl_valid_until: parsed.valid_until || prev.nabl_valid_until,
+        ulr_format: parsed.cert_no.startsWith("NABL") ? "16-char" : "18-char",
+        is_mobile_lab: parsed.is_mobile || prev.is_mobile_lab,
+      }));
+      setMessage({
+        type: "success",
+        text: `Extracted Legal Entity "${parsed.legal_entity_name || "N/A"}" (${parsed.cert_no}) — Valid ${parsed.issue_date} to ${parsed.valid_until}. Click Save Regulatory Profile!`,
+      });
+    } catch (err: unknown) {
+      setMessage({ type: "error", text: err instanceof Error ? err.message : "Failed to parse Certificate PDF" });
+    }
+    setParsingCert(false);
+  };
+
+  const handleRenewPdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setParsingCert(true);
+    try {
+      const parsed = await extractCertPdfData(file);
+      setRenewForm((prev) => ({
+        legal_entity_name: parsed.legal_entity_name || prev.legal_entity_name || form.legal_entity_name,
+        cert_no: parsed.cert_no || prev.cert_no,
+        issue_date: parsed.issue_date || prev.issue_date,
+        valid_until: parsed.valid_until || prev.valid_until,
+      }));
+    } catch (err: unknown) {
+      setMessage({ type: "error", text: err instanceof Error ? err.message : "Failed to parse Renewal PDF" });
+    }
+    setParsingCert(false);
+  };
+
+  const handleConfirmRenewal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orgId) return;
+    setSaving(true);
+    setMessage(null);
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const currentStillActive = Boolean(form.nabl_valid_until && form.nabl_valid_until >= todayIso);
+    const newStartsInFuture = Boolean(renewForm.issue_date && renewForm.issue_date > todayIso);
+
+    if (currentStillActive && newStartsInFuture) {
+      const { error } = await supabase
+        .from("organizations")
+        .update({
+          pending_nabl_cert_no: renewForm.cert_no.trim(),
+          pending_nabl_issue_date: renewForm.issue_date,
+          pending_nabl_valid_until: renewForm.valid_until,
+        })
+        .eq("id", orgId);
+
+      if (error) {
+        setMessage({ type: "error", text: error.message });
+      } else {
+        setPendingCert({
+          cert_no: renewForm.cert_no.trim(),
+          issue_date: renewForm.issue_date,
+          valid_until: renewForm.valid_until,
+          legal_entity_name: renewForm.legal_entity_name.trim() || form.legal_entity_name,
+        });
+        setShowRenewModal(false);
+        setMessage({
+          type: "success",
+          text: `Current certificate retained until ${form.nabl_valid_until}. Renewed certificate (${renewForm.cert_no}) will auto-activate on ${renewForm.issue_date}!`,
+        });
+      }
+    } else {
+      const { error } = await supabase
+        .from("organizations")
+        .update({
+          legal_entity_name: renewForm.legal_entity_name.trim() || form.legal_entity_name || null,
+          nabl_cert_no: renewForm.cert_no.trim(),
+          nabl_issue_date: renewForm.issue_date || null,
+          nabl_valid_until: renewForm.valid_until || null,
+          pending_nabl_cert_no: null,
+          pending_nabl_issue_date: null,
+          pending_nabl_valid_until: null,
+        })
+        .eq("id", orgId);
+
+      if (error) {
+        setMessage({ type: "error", text: error.message });
+      } else {
+        setForm((prev) => ({
+          ...prev,
+          legal_entity_name: renewForm.legal_entity_name.trim() || prev.legal_entity_name,
+          nabl_cert_no: renewForm.cert_no.trim(),
+          nabl_issue_date: renewForm.issue_date,
+          nabl_valid_until: renewForm.valid_until,
+        }));
+        setPendingCert(null);
+        setShowRenewModal(false);
+        setMessage({ type: "success", text: `Certificate renewed to ${renewForm.cert_no} immediately!` });
+      }
+    }
+    setSaving(false);
   };
 
   const handleSaveOrg = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!org) return;
+    if (!orgId) return;
     setSaving(true);
     setMessage(null);
 
     const { error } = await supabase
       .from("organizations")
       .update({
-        name: org.name,
-        compliance_mode: org.compliance_mode,
-        nabl_cert_no: org.nabl_cert_no,
-        fssai_license_no: org.fssai_license_no,
-        cdsco_reg_no: org.cdsco_reg_no,
-        ulr_format: org.ulr_format,
-        is_mobile_lab: org.is_mobile_lab,
-        subdomain_slug: org.subdomain_slug || null,
-        transition_deadline: org.transition_deadline || null,
+        name: form.name.trim(),
+        legal_entity_name: form.legal_entity_name.trim() || null,
+        nabl_cert_no: form.nabl_cert_no.trim() || null,
+        nabl_issue_date: form.nabl_issue_date || null,
+        nabl_valid_until: form.nabl_valid_until || null,
+        fssai_license_no: form.fssai_license_no.trim() || null,
+        cdsco_reg_no: form.cdsco_reg_no.trim() || null,
+        ulr_format: form.ulr_format,
+        is_mobile_lab: form.is_mobile_lab,
       })
-      .eq("id", org.id);
+      .eq("id", orgId);
 
     if (error) {
       setMessage({ type: "error", text: error.message });
     } else {
-      await supabase.from("audit_logs").insert({
-        organization_id: org.id,
-        user_id: session?.profile?.id,
-        table_name: "organizations",
-        record_id: org.id,
-        action: "UPDATE",
-        new_value: org,
-        reason_for_change: "Updated Organization Regulatory Profile",
-      });
-      setMessage({ type: "success", text: "Regulatory profile saved and logged to ALCOA++ audit trail." });
+      setMessage({ type: "success", text: "Regulatory Profile & Legal Entity details saved!" });
     }
     setSaving(false);
   };
 
-  const handleUpdateStaff = async (member: StaffMember) => {
-    if (!org) return;
-    setMessage(null);
-    const { error } = await supabase
-      .from("user_profiles")
-      .update({
-        role: member.role,
-        is_active: member.is_active,
-        esign_pin_hash: member.esign_pin_hash,
-      })
-      .eq("id", member.id);
-
-    if (error) {
-      setMessage({ type: "error", text: error.message });
-    } else {
-      await supabase.from("audit_logs").insert({
-        organization_id: org.id,
-        user_id: session?.profile?.id,
-        table_name: "user_profiles",
-        record_id: member.id,
-        action: "UPDATE",
-        new_value: { role: member.role, is_active: member.is_active },
-        reason_for_change: `Updated RBAC / E-Sign PIN for ${member.email}`,
-      });
-      setMessage({ type: "success", text: `Updated RBAC settings for ${member.full_name}.` });
+  const isOver90Days = (iso?: string | null) => !iso || (Date.now() - new Date(iso).getTime()) / 86400000 >= 90;
+  const handleCreateStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orgId) return;
+    setSaving(true);
+    const res = await fetch("/api/staff/create", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ organization_id: orgId, ...newStaff }) });
+    const json = await res.json();
+    if (!res.ok) setMessage({ type: "error", text: json.error || "Failed to create user" });
+    else {
+      setNewStaff({ full_name: "", email: "", default_password: "", role: "ANALYST", esign_pin: "", allowed_modules: ["samples", "bench"] });
+      setMessage({ type: "success", text: "Staff user onboarded!" });
+      const { data } = await supabase.from("user_profiles").select("id, full_name, email, role, esign_pin_hash, is_active, allowed_modules, password_updated_at, pin_updated_at").eq("organization_id", orgId).order("created_at", { ascending: true });
+      if (data) setStaff(data as StaffMember[]);
     }
+    setSaving(false);
+  };
+  const handleToggleUserModule = async (m: StaffMember, key: string) => {
+    const cur = m.allowed_modules && m.allowed_modules.length > 0 ? m.allowed_modules : ALL_MODULES.map((x) => x.key);
+    const next = cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key];
+    const { error } = await supabase.from("user_profiles").update({ allowed_modules: next }).eq("id", m.id);
+    if (!error) setStaff((prev) => prev.map((s) => (s.id === m.id ? { ...s, allowed_modules: next } : s)));
+  };
+  const handleSelfPasswordUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPasswordInput.length < 6) return setMessage({ type: "error", text: "Password must be at least 6 characters." });
+    setSaving(true);
+    const { error } = await supabase.auth.updateUser({ password: newPasswordInput });
+    if (error) setMessage({ type: "error", text: error.message });
+    else {
+      if (userId) await supabase.from("user_profiles").update({ password_updated_at: new Date().toISOString(), must_change_password: false }).eq("id", userId);
+      setNewPasswordInput("");
+      setMessage({ type: "success", text: "Login password updated (90-day timer reset)!" });
+    }
+    setSaving(false);
   };
 
+  const handleSavePin = async (member: StaffMember) => {
+    const newPin = (pinInputs[member.id] || "").trim();
+    if (!/^\d{4,6}$/.test(newPin)) {
+      setMessage({ type: "error", text: "E-Sign PIN must be 4 to 6 numeric digits." });
+      return;
+    }
+    const { error } = await supabase.from("user_profiles").update({ esign_pin_hash: newPin, pin_updated_at: new Date().toISOString() }).eq("id", member.id);
+    if (!error) {
+      setStaff((prev) => prev.map((s) => (s.id === member.id ? { ...s, esign_pin_hash: newPin } : s)));
+      setPinInputs((prev) => ({ ...prev, [member.id]: "" }));
+      setMessage({ type: "success", text: `E-Sign PIN updated for ${member.full_name}.` });
+    }
+  };
+  const cleanCert = (form.nabl_cert_no || "TC0000").replace(/[^A-Z0-9]/gi, "").toUpperCase();
+  const ulrPreview = `${cleanCert.padEnd(7, "0").slice(0, 7)}2600000001${form.is_mobile_lab ? "M" : "F"}`;
+
   if (loading) {
-    return <div className="p-8 text-slate-600">Loading Regulatory Profile...</div>;
+    return <div className="p-8 text-center text-slate-500">Loading regulatory profile...</div>;
   }
-
-  if (!org) {
-    return <div className="p-8 text-red-600">Organization record not found for your profile.</div>;
-  }
-
-  const isAdmin = session?.profile?.role === "ADMIN";
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
@@ -157,20 +427,128 @@ export default function OrgProfilePage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
             <Building2 className="w-6 h-6 text-[#0D9488]" />
-            Organization & Regulatory Profile
+            Org &amp; Regulatory Profile
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Configure NABL / FSSAI / CDSCO credentials, ULR numbering format, and staff RBAC permissions.
+            Upload a NABL Certificate PDF to auto-extract Name of Legal Entity, Certificate No., and validity dates.
           </p>
         </div>
-        <span className="px-3 py-1 rounded-full text-xs font-semibold bg-teal-50 text-teal-700 border border-teal-200">
-          {org.compliance_mode === "NABL_FSSAI" ? "Track 1: NABL / FSSAI Mode" : "Track 2: Pharma CDSCO Mode"}
-        </span>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold px-3.5 py-2.5 rounded-lg cursor-pointer">
+            <Upload className="w-4 h-4 text-[#0D9488]" />
+            {parsingCert ? "Reading PDF..." : "Auto-Fill from Certificate PDF"}
+            <input type="file" accept=".pdf" onChange={handleInitialCertUpload} className="hidden" />
+          </label>
+          <button
+            type="button"
+            onClick={() => {
+              setRenewForm({
+                legal_entity_name: form.legal_entity_name,
+                cert_no: form.nabl_cert_no,
+                issue_date: "",
+                valid_until: "",
+              });
+              setShowRenewModal(true);
+            }}
+            className="inline-flex items-center gap-2 bg-[#0D9488] hover:bg-[#0f766e] text-white text-xs font-semibold px-4 py-2.5 rounded-lg shadow-sm"
+          >
+            <RefreshCw className="w-4 h-4" />
+            Renew &amp; Upload New Certificate
+          </button>
+        </div>
       </div>
 
+      {pendingCert && (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-3 text-xs">
+          <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold text-sm">Scheduled Certificate Renewal Queued</div>
+            <p className="mt-0.5">
+              Current certificate <strong>{form.nabl_cert_no}</strong> remains active until{" "}
+              <strong>{form.nabl_valid_until}</strong>. New certificate <strong>{pendingCert.cert_no}</strong> (Valid{" "}
+              {pendingCert.issue_date} to {pendingCert.valid_until}) will auto-activate on{" "}
+              <strong>{pendingCert.issue_date}</strong>.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {showRenewModal && (
+        <div className="bg-white rounded-xl border-2 border-[#0D9488] shadow-lg p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold text-slate-900">Renew &amp; Upload New NABL Certificate</h2>
+            <button type="button" onClick={() => setShowRenewModal(false)} className="text-slate-400 hover:text-slate-700">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <p className="text-xs text-slate-600">
+            If the new certificate&apos;s <strong>Issue Date</strong> is in the future, Compulsance retains your active certificate until expiry and switches automatically on the effective date.
+          </p>
+          <div>
+            <label className="inline-flex items-center gap-2 bg-teal-50 hover:bg-teal-100 text-[#0D9488] border border-teal-200 text-xs font-semibold px-3.5 py-2 rounded-lg cursor-pointer">
+              <Upload className="w-4 h-4" />
+              {parsingCert ? "Parsing Renewal PDF..." : "Upload Renewed Certificate PDF"}
+              <input type="file" accept=".pdf" onChange={handleRenewPdfUpload} className="hidden" />
+            </label>
+          </div>
+          <form onSubmit={handleConfirmRenewal} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1"> Name of Legal Entity</label>
+              {React.createElement("input", { type: "text", value: renewForm.legal_entity_name, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setRenewForm({ ...renewForm, legal_entity_name: e.target.value }), className: "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm", required: true })}
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">New Certificate Number</label>
+              <input
+                type="text"
+                value={renewForm.cert_no}
+                onChange={(e) => setRenewForm({ ...renewForm, cert_no: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                required 
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">New Issue Date (Effective Date)</label>
+              <input
+                type="date"
+                value={renewForm.issue_date}
+                onChange={(e) => setRenewForm({ ...renewForm, issue_date: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">New Valid Until Date</label>
+              <input
+                type="date"
+                value={renewForm.valid_until}
+                onChange={(e) => setRenewForm({ ...renewForm, valid_until: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                required
+              />
+            </div>
+            <div className="md:col-span-2 flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowRenewModal(false)}
+                className="px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="bg-[#0D9488] hover:bg-[#0f766e] text-white text-xs font-semibold px-4 py-2 rounded-lg"
+              >
+                {saving ? "Saving..." : "Save Renewed Certificate"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
       {message && (
         <div
-          className={`p-4 rounded-lg border flex items-center gap-2 text-sm ${
+          className={`p-3.5 rounded-lg border flex items-center gap-2 text-sm ${
             message.type === "success"
               ? "bg-emerald-50 border-emerald-200 text-emerald-800"
               : "bg-red-50 border-red-200 text-red-800"
@@ -181,231 +559,184 @@ export default function OrgProfilePage() {
         </div>
       )}
 
-      <form onSubmit={handleSaveOrg} className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-6">
-        <div className="flex items-center gap-2 text-lg font-semibold text-slate-800 border-b border-slate-100 pb-3">
-          <ShieldCheck className="w-5 h-5 text-[#0D9488]" />
-          Statutory Credentials & ULR Configuration
+      <form onSubmit={handleSaveOrg} className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-5">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h2 className="text-base font-semibold text-slate-800 flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-[#0D9488]" />
+            Active Statutory Credentials &amp; ULR Configuration
+          </h2>
+          <div className="text-xs font-mono bg-teal-50 text-[#0D9488] border border-teal-200 px-3 py-1 rounded-full">
+            Live ULR Preview: <strong>{ulrPreview}</strong>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">Laboratory Name</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Registered Laboratory / Facility Name</label>
             <input
               type="text"
-              disabled={!isAdmin}
-              value={org.name}
-              onChange={(e) => setOrg({ ...org, name: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#0D9488] focus:outline-none disabled:bg-slate-100"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-slate-50"
               required
             />
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">Active Compliance Track</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Name of Legal Entity <span className="text-[#0D9488]">(Auto-extracted from NABL PDF)</span>
+            </label>
+            {React.createElement("input", { type: "text", value: form.legal_entity_name, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, legal_entity_name: e.target.value }), placeholder: "e.g., VINIR ENGINEERING LIMITED", className: "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" })}
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Active NABL Certificate Number</label>
+            <input
+              type="text"
+              value={form.nabl_cert_no}
+              onChange={(e) => setForm({ ...form, nabl_cert_no: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">ULR Format Standard</label>
             <select
-              disabled={!isAdmin}
-              value={org.compliance_mode}
-              onChange={(e) => setOrg({ ...org, compliance_mode: e.target.value as Organization["compliance_mode"] })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#0D9488] focus:outline-none disabled:bg-slate-100"
+              value={form.ulr_format}
+              onChange={(e) => setForm({ ...form, ulr_format: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
             >
-              <option value="NABL_FSSAI">NABL / FSSAI / BIS (Testing Lab)</option>
-              <option value="PHARMA_CDSCO">Pharma CDSCO / Schedule M</option>
+              <option value="18-char">18-Character Standard ULR (TC/MC/CC)</option>
+              <option value="16-char">16-Character 2026 NABL ULR</option>
+              <option value="26-char">26-Character Extended ULR</option>
             </select>
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">NABL Certificate Number</label>
-            <input
-              type="text"
-              disabled={!isAdmin}
-              placeholder="e.g., TC-12345"
-              value={org.nabl_cert_no || ""}
-              onChange={(e) => setOrg({ ...org, nabl_cert_no: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#0D9488] focus:outline-none disabled:bg-slate-100"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">FSSAI License Number</label>
-            <input
-              type="text"
-              disabled={!isAdmin}
-              placeholder="e.g., 10023043000123"
-              value={org.fssai_license_no || ""}
-              onChange={(e) => setOrg({ ...org, fssai_license_no: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#0D9488] focus:outline-none disabled:bg-slate-100"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">CDSCO Registration (Form 39 / MD-39)</label>
-            <input
-              type="text"
-              disabled={!isAdmin}
-              placeholder="Optional for NABL track"
-              value={org.cdsco_reg_no || ""}
-              onChange={(e) => setOrg({ ...org, cdsco_reg_no: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#0D9488] focus:outline-none disabled:bg-slate-100"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">ULR Format Standard</label>
-            <select
-              disabled={!isAdmin}
-              value={org.ulr_format || "16-char"}
-              onChange={(e) => setOrg({ ...org, ulr_format: e.target.value as Organization["ulr_format"] })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#0D9488] focus:outline-none disabled:bg-slate-100"
-            >
-              <option value="16-char">16-Character Standard ULR</option>
-              <option value="17-char">17-Character Extended ULR</option>
-              <option value="26-char">26-Character Multi-Discipline ULR</option>
-            </select>
-            <p className="text-xs text-slate-500 mt-1.5">
-              Live ULR Preview:{" "}
-              <span className="font-mono font-semibold text-[#0D9488] bg-teal-50 px-2 py-0.5 rounded">
-                {getUlrPreview(org.nabl_cert_no, org.ulr_format)}
-              </span>
-            </p>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">Portal Subdomain Slug</label>
-            <input
-              type="text"
-              disabled={!isAdmin}
-              placeholder="e.g., bengaluru-labs"
-              value={org.subdomain_slug || ""}
-              onChange={(e) => setOrg({ ...org, subdomain_slug: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#0D9488] focus:outline-none disabled:bg-slate-100"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">6-Month Transition Deadline</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Certificate Issue Date</label>
             <input
               type="date"
-              disabled={!isAdmin}
-              value={org.transition_deadline || ""}
-              onChange={(e) => setOrg({ ...org, transition_deadline: e.target.value })}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#0D9488] focus:outline-none disabled:bg-slate-100"
+              value={form.nabl_issue_date}
+              onChange={(e) => setForm({ ...form, nabl_issue_date: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Certificate Valid Until</label>
+            <input
+              type="date"
+              value={form.nabl_valid_until}
+              onChange={(e) => setForm({ ...form, nabl_valid_until: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">FSSAI Notified Lab License No.</label>
+            <input
+              type="text"
+              value={form.fssai_license_no}
+              onChange={(e) => setForm({ ...form, fssai_license_no: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div className="flex items-center pt-5">
+            <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.is_mobile_lab}
+                onChange={(e) => setForm({ ...form, is_mobile_lab: e.target.checked })}
+                className="rounded border-slate-300 text-[#0D9488]"
+              />
+              Mobile Testing Facility (MFTL — appends &apos;M&apos; instead of &apos;F&apos;)
+            </label>
           </div>
         </div>
 
-        <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-          <label className="flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              disabled={!isAdmin}
-              checked={org.is_mobile_lab}
-              onChange={(e) => setOrg({ ...org, is_mobile_lab: e.target.checked })}
-              className="h-4 w-4 rounded border-slate-300 text-[#0D9488] focus:ring-[#0D9488]"
-            />
-            Mobile Food Testing Laboratory (MFTL)
-          </label>
-
-          {isAdmin && (
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#0D9488] px-4 py-2 text-sm font-medium text-white hover:bg-[#0f766e] disabled:opacity-50"
-            >
-              <Save className="w-4 h-4" />
-              {saving ? "Saving..." : "Save Regulatory Profile"}
-            </button>
-          )}
+        <div className="flex justify-end pt-2">
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 bg-[#0D9488] hover:bg-[#0f766e] text-white text-sm font-semibold px-5 py-2.5 rounded-lg"
+          >
+            <Save className="w-4 h-4" />
+            {saving ? "Saving..." : "Save Regulatory Profile"}
+          </button>
         </div>
       </form>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2 text-lg font-semibold text-slate-800">
-            <Users className="w-5 h-5 text-[#0D9488]" />
-            Lab Staff RBAC & E-Sign PIN Roster
-          </div>
-          <span className="text-xs text-slate-500">Individual IDs enforced (No shared logins)</span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 text-slate-500 bg-slate-50">
-                <th className="py-2.5 px-3 font-medium">Staff Name</th>
-                <th className="py-2.5 px-3 font-medium">Email</th>
-                <th className="py-2.5 px-3 font-medium">Compliance Role</th>
-                <th className="py-2.5 px-3 font-medium">E-Sign PIN (4-6 digits)</th>
-                <th className="py-2.5 px-3 font-medium">Active</th>
-                {isAdmin && <th className="py-2.5 px-3 font-medium text-right">Action</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {staff.map((member, idx) => (
-                <tr key={member.id} className="hover:bg-slate-50/70">
-                  <td className="py-2.5 px-3 font-medium text-slate-900">{member.full_name}</td>
-                  <td className="py-2.5 px-3 text-slate-600">{member.email}</td>
-                  <td className="py-2.5 px-3">
-                    <select
-                      disabled={!isAdmin}
-                      value={member.role}
-                      onChange={(e) => {
-                        const updated = [...staff];
-                        updated[idx] = { ...member, role: e.target.value as StaffMember["role"] };
-                        setStaff(updated);
-                      }}
-                      className="rounded border border-slate-300 px-2 py-1 text-xs text-slate-800 bg-white"
-                    >
-                      <option value="ADMIN">ADMIN</option>
-                      <option value="TECHNICAL_MANAGER">TECHNICAL_MANAGER</option>
-                      <option value="ANALYST">ANALYST</option>
-                      <option value="QA_HEAD">QA_HEAD</option>
-                    </select>
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <input
-                      type="password"
-                      maxLength={6}
-                      disabled={!isAdmin}
-                      placeholder="••••"
-                      value={member.esign_pin_hash || ""}
-                      onChange={(e) => {
-                        const updated = [...staff];
-                        updated[idx] = { ...member, esign_pin_hash: e.target.value };
-                        setStaff(updated);
-                      }}
-                      className="w-24 rounded border border-slate-300 px-2 py-1 text-xs font-mono text-slate-800"
-                    />
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <input
-                      type="checkbox"
-                      disabled={!isAdmin}
-                      checked={member.is_active}
-                      onChange={(e) => {
-                        const updated = [...staff];
-                        updated[idx] = { ...member, is_active: e.target.checked };
-                        setStaff(updated);
-                      }}
-                      className="h-4 w-4 rounded border-slate-300 text-[#0D9488]"
-                    />
-                  </td>
-                  {isAdmin && (
-                    <td className="py-2.5 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleUpdateStaff(member)}
-                        className="rounded bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-700"
-                      >
-                        Save Row
-                      </button>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      {React.createElement("div", { className: "bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-5" },
+        React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3" },
+          React.createElement("h2", { className: "text-base font-semibold text-slate-800 flex items-center gap-2" }, React.createElement(KeyRound, { className: "w-5 h-5 text-[#0D9488]" }), "Multi-User Onboarding, Module RBAC & 90-Day Rotation"),
+          React.createElement("form", { onSubmit: handleSelfPasswordUpdate, className: "flex items-center gap-2" },
+            React.createElement("input", { type: "password", placeholder: "New Login PW (3-Mo Policy)", value: newPasswordInput, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewPasswordInput(e.target.value), className: "rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-48" }),
+            React.createElement("button", { type: "submit", disabled: saving, className: "bg-slate-900 text-white text-xs font-semibold px-3 py-1.5 rounded-lg" }, "Update My PW")
+          )
+        ),
+        React.createElement("form", { onSubmit: handleCreateStaff, className: "bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3" },
+          React.createElement("div", { className: "text-xs font-bold text-slate-800" }, "+ Onboard New Lab Staff User"),
+          React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-5 gap-2" },
+            React.createElement("input", { type: "text", placeholder: "Full Name *", value: newStaff.full_name, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, full_name: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
+            React.createElement("input", { type: "email", placeholder: "Login Email *", value: newStaff.email, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, email: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
+            React.createElement("input", { type: "text", placeholder: "Default Temp PW *", value: newStaff.default_password, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, default_password: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
+            React.createElement("select", { value: newStaff.role, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setNewStaff({ ...newStaff, role: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" },
+              React.createElement("option", { value: "ANALYST" }, "ANALYST"),
+              React.createElement("option", { value: "TECHNICAL_MANAGER" }, "TECHNICAL_MANAGER"),
+              React.createElement("option", { value: "QA_HEAD" }, "QA_HEAD"),
+              React.createElement("option", { value: "ADMIN" }, "ADMIN")
+            ),
+            React.createElement("input", { type: "text", maxLength: 6, placeholder: "Initial PIN (4-6 digits)", value: newStaff.esign_pin, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, esign_pin: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" })
+          ),
+          React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2 pt-1" },
+            React.createElement("div", { className: "flex flex-wrap items-center gap-3 text-xs text-slate-700" },
+              React.createElement("span", { className: "font-semibold" }, "Modules:"),
+              ALL_MODULES.map((mod) => React.createElement("label", { key: mod.key, className: "inline-flex items-center gap-1 cursor-pointer" },
+                React.createElement("input", { type: "checkbox", checked: newStaff.allowed_modules.includes(mod.key), onChange: () => { const ex = newStaff.allowed_modules.includes(mod.key); setNewStaff({ ...newStaff, allowed_modules: ex ? newStaff.allowed_modules.filter((k) => k !== mod.key) : [...newStaff.allowed_modules, mod.key] }); } }),
+                mod.label
+              ))
+            ),
+            React.createElement("button", { type: "submit", disabled: saving, className: "bg-[#0D9488] text-white text-xs font-semibold px-4 py-1.5 rounded-lg" }, "Create Staff Account")
+          )
+        ),
+        React.createElement("div", { className: "overflow-x-auto" },
+          React.createElement("table", { className: "w-full text-left text-xs" },
+            React.createElement("thead", { className: "bg-slate-50 text-slate-600 border-b border-slate-200" },
+              React.createElement("tr", null,
+                React.createElement("th", { className: "py-2.5 px-3 font-medium" }, "Staff & Role"),
+                React.createElement("th", { className: "py-2.5 px-3 font-medium" }, "90-Day Rotation"),
+                React.createElement("th", { className: "py-2.5 px-3 font-medium" }, "Module Privileges (Click to Toggle)"),
+                React.createElement("th", { className: "py-2.5 px-3 font-medium text-right" }, "Reset E-Sign PIN")
+              )
+            ),
+            React.createElement("tbody", { className: "divide-y divide-slate-100" },
+              staff.map((m) => {
+                const pwDue = isOver90Days(m.password_updated_at);
+                const pinDue = isOver90Days(m.pin_updated_at);
+                const mods = m.allowed_modules && m.allowed_modules.length > 0 ? m.allowed_modules : ALL_MODULES.map((x) => x.key);
+                return React.createElement("tr", { key: m.id },
+                  React.createElement("td", { className: "py-2.5 px-3" }, React.createElement("div", { className: "font-semibold text-slate-900" }, m.full_name), React.createElement("div", { className: "text-[11px] text-slate-500" }, m.email + " • " + m.role)),
+                  React.createElement("td", { className: "py-2.5 px-3 space-y-1" },
+                    React.createElement("div", { className: pwDue ? "text-amber-700 font-semibold" : "text-emerald-700" }, pwDue ? "PW: 90-Day Due" : "PW: Valid (<90d)"),
+                    React.createElement("div", { className: pinDue ? "text-amber-700 font-semibold" : "text-emerald-700" }, pinDue ? "PIN: 90-Day Due" : "PIN: Valid (<90d)")
+                  ),
+                  React.createElement("td", { className: "py-2.5 px-3" }, React.createElement("div", { className: "flex flex-wrap gap-1" },
+                    ALL_MODULES.map((mod) => {
+                      const act = m.role === "ADMIN" || mods.includes(mod.key);
+                      return React.createElement("button", { key: mod.key, type: "button", disabled: m.role === "ADMIN", onClick: () => handleToggleUserModule(m, mod.key), className: "px-2 py-0.5 rounded text-[10px] font-medium border " + (act ? "bg-teal-50 text-[#0D9488] border-teal-200" : "bg-slate-50 text-slate-400 border-slate-200") }, mod.label);
+                    })
+                  )),
+                  React.createElement("td", { className: "py-2.5 px-3 text-right" }, React.createElement("div", { className: "inline-flex items-center gap-1.5" },
+                    React.createElement("input", { type: "password", maxLength: 6, placeholder: "4-6 digits", value: pinInputs[m.id] || "", onChange: (e: React.ChangeEvent<HTMLInputElement>) => setPinInputs((prev) => ({ ...prev, [m.id]: e.target.value })), className: "w-20 rounded border border-slate-300 px-2 py-1 text-xs" }),
+                    React.createElement("button", { type: "button", onClick: () => handleSavePin(m), className: "bg-slate-900 text-white text-xs px-2.5 py-1 rounded" }, "Set PIN")
+                  ))
+                );
+              })
+            )
+          )
+        )
+      )}
     </div>
   );
 }
