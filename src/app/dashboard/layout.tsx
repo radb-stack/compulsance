@@ -80,7 +80,7 @@ export default function DashboardLayout({
       {/* Sidebar */}
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 z-20 w-64 bg-white border-r border-[#e2e8f0] transition-all duration-300",
+          "fixed inset-y-0 left-0 z-20 w-64 bg-white border-r border-[#e2e8f0] transition-all duration-300 print:hidden",
           !sidebarOpen && "translate-x-[-100%]"
         )}
       >
@@ -144,9 +144,9 @@ export default function DashboardLayout({
       )}
 
       {/* Main content */}
-      <div className="flex-1 flex flex-col overflow-hidden md:pl-64">
+      <div className="flex-1 flex flex-col overflow-hidden md:pl-64 print:pl-0">
         {/* Header */}
-        <header className="flex h-16 items-center justify-between px-6 border-b border-[#e2e8f0] bg-white">
+        <header className="print:hidden flex h-16 items-center justify-between px-6 border-b border-[#e2e8f0] bg-white">
           <div className="flex items-center gap-4">
             <button
               onClick={() => setSidebarOpen((prev) => !prev)}

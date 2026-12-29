@@ -220,7 +220,7 @@ export default function VaultPage() {
               }, "Pick Random Sample")
             )
           ),
-          React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-4 gap-3 text-xs" },
+          React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 print:grid-cols-2 gap-3 text-xs" },
             React.createElement("div", { className: "p-3 rounded-lg bg-slate-50 border border-slate-200" },
               React.createElement("div", { className: "text-[10px] font-bold uppercase text-slate-500" }, "1. Customer & Inwarding"),
               React.createElement("div", { className: "font-bold text-slate-900 mt-1" }, ts.client_name),
