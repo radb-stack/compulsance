@@ -92,6 +92,14 @@ export default function OrgProfilePage() {
   const [newStaff, setNewStaff] = useState({ emp_id: "", full_name: "", email: "", default_password: "", role: "", esign_pin: "", allowed_modules: ["samples", "bench"] as string[], allowed_client_ids: [] as string[] });
   const [editingStaff, setEditingStaff] = useState<{ id: string; emp_id: string; full_name: string; email: string; original_email: string; new_password: string } | null>(null);
 
+
+  const normalizeEntity = (name: string) =>
+    name
+      .toLowerCase()
+      .replace(/\b(private|limited|pvt|ltd|llp|inc|corp|corporation)\b/g, "")
+      .replace(/[^a-z0-9]/g, "")
+      .trim();
+
   const parseDmyToIso = (raw: string): string => {
     const m = raw.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
     if (!m) return "";
@@ -235,15 +243,24 @@ export default function OrgProfilePage() {
   };
 
   const handleInitialCertUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const existingEntity = form.legal_entity_name.trim();
     const file = e.target.files?.[0];
     if (!file) return;
     setParsingCert(true);
     setMessage(null);
     try {
       const parsed = await extractCertPdfData(file);
+      if (existingEntity && parsed.legal_entity_name && normalizeEntity(existingEntity) !== normalizeEntity(parsed.legal_entity_name)) {
+        setParsingCert(false);
+        setMessage({
+          type: "error",
+          text: `LEGAL ENTITY MISMATCH BLOCKED: Uploaded certificate belongs to "${parsed.legal_entity_name}", which does not match onboarded entity "${existingEntity}".`,
+        });
+        return;
+      }
       setForm((prev) => ({
         ...prev,
-        legal_entity_name: parsed.legal_entity_name || prev.legal_entity_name,
+        legal_entity_name: existingEntity || parsed.legal_entity_name || prev.legal_entity_name,
         nabl_cert_no: parsed.cert_no || prev.nabl_cert_no,
         nabl_issue_date: parsed.issue_date || prev.nabl_issue_date,
         nabl_valid_until: parsed.valid_until || prev.nabl_valid_until,
@@ -266,6 +283,15 @@ export default function OrgProfilePage() {
     setParsingCert(true);
     try {
       const parsed = await extractCertPdfData(file);
+      const existingRenewEntity = form.legal_entity_name.trim();
+      if (existingRenewEntity && parsed.legal_entity_name && normalizeEntity(existingRenewEntity) !== normalizeEntity(parsed.legal_entity_name)) {
+        setParsingCert(false);
+        setMessage({
+          type: "error",
+          text: `LEGAL ENTITY MISMATCH BLOCKED: Renewal certificate belongs to "${parsed.legal_entity_name}", which does not match onboarded entity "${existingRenewEntity}".`,
+        });
+        return;
+      }
       setRenewForm((prev) => ({
         legal_entity_name: parsed.legal_entity_name || prev.legal_entity_name || form.legal_entity_name,
         cert_no: parsed.cert_no || prev.cert_no,
@@ -279,6 +305,15 @@ export default function OrgProfilePage() {
   };
 
   const handleConfirmRenewal = async (e: React.FormEvent) => {
+    const existingEntity = form.legal_entity_name.trim();
+    if (existingEntity && renewForm.legal_entity_name.trim() && normalizeEntity(existingEntity) !== normalizeEntity(renewForm.legal_entity_name)) {
+      e.preventDefault();
+      setMessage({
+        type: "error",
+        text: `LEGAL ENTITY MISMATCH BLOCKED: Renewal Legal Entity "${renewForm.legal_entity_name}" must match onboarded entity "${existingEntity}".`,
+      });
+      return;
+    }
     e.preventDefault();
     if (!orgId) return;
     setSaving(true);
