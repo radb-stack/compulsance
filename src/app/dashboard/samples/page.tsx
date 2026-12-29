@@ -58,6 +58,7 @@ export default function SampleInwardingPage() {
   const [discFilter, setDiscFilter] = useState("ALL");
   const [matFilter, setMatFilter] = useState("ALL");
   const [methodFilter, setMethodFilter] = useState("ALL");
+  const [paramFilter, setParamFilter] = useState("ALL");
   const [specSearch, setSpecSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -100,37 +101,40 @@ export default function SampleInwardingPage() {
   }, [orgId]);
 
 
-  const availableDisciplines = Array.from(new Set(specs.map((s) => s.discipline_group || "GENERAL").filter(Boolean))).sort();
-  const availableMaterials = Array.from(
-    new Set(
-      specs
-        .filter((s) => discFilter === "ALL" || (s.discipline_group || "GENERAL") === discFilter)
-        .map((s) => s.material_product || s.standard_code || "General Matrix")
-        .filter(Boolean)
-    )
-  ).sort();
+  const matchesQuery = (s: SpecMaster) => {
+    if (!specSearch) return true;
+    const q = specSearch.toLowerCase();
+    return `${s.discipline_group || ""} ${s.material_product || s.standard_code} ${s.parameter_name} ${s.test_method}`.toLowerCase().includes(q);
+  };
 
-  const availableMethods = Array.from(
-    new Set(
-      specs
-        .filter((s) => (discFilter === "ALL" || (s.discipline_group || "GENERAL") === discFilter) && (matFilter === "ALL" || (s.material_product || s.standard_code || "General") === matFilter))
-        .map((s) => s.test_method || "As per Method")
-        .filter(Boolean)
-    )
-  ).sort();
+  const availableDisciplines = Array.from(new Set(
+    specs.filter((s) => matchesQuery(s) && (matFilter === "ALL" || (s.material_product || s.standard_code) === matFilter) && (paramFilter === "ALL" || s.parameter_name === paramFilter) && (methodFilter === "ALL" || s.test_method === methodFilter))
+      .map((s) => s.discipline_group || "GENERAL").filter(Boolean)
+  )).sort();
+
+  const availableMaterials = Array.from(new Set(
+    specs.filter((s) => matchesQuery(s) && (discFilter === "ALL" || (s.discipline_group || "GENERAL") === discFilter) && (paramFilter === "ALL" || s.parameter_name === paramFilter) && (methodFilter === "ALL" || s.test_method === methodFilter))
+      .map((s) => s.material_product || s.standard_code || "General Matrix").filter(Boolean)
+  )).sort();
+
+  const availableParams = Array.from(new Set(
+    specs.filter((s) => matchesQuery(s) && (discFilter === "ALL" || (s.discipline_group || "GENERAL") === discFilter) && (matFilter === "ALL" || (s.material_product || s.standard_code) === matFilter) && (methodFilter === "ALL" || s.test_method === methodFilter))
+      .map((s) => s.parameter_name).filter(Boolean)
+  )).sort();
+
+  const availableMethods = Array.from(new Set(
+    specs.filter((s) => matchesQuery(s) && (discFilter === "ALL" || (s.discipline_group || "GENERAL") === discFilter) && (matFilter === "ALL" || (s.material_product || s.standard_code) === matFilter) && (paramFilter === "ALL" || s.parameter_name === paramFilter))
+      .map((s) => s.test_method || "As per Method").filter(Boolean)
+  )).sort();
 
   const visibleSpecs = specs.filter((s) => {
     const d = s.discipline_group || "GENERAL";
     const m = s.material_product || s.standard_code || "General Matrix";
     if (discFilter !== "ALL" && d !== discFilter) return false;
     if (matFilter !== "ALL" && m !== matFilter) return false;
+    if (paramFilter !== "ALL" && s.parameter_name !== paramFilter) return false;
     if (methodFilter !== "ALL" && (s.test_method || "As per Method") !== methodFilter) return false;
-    if (specSearch) {
-      const q = specSearch.toLowerCase();
-      const hay = `${d} ${m} ${s.parameter_name} ${s.test_method}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
+    return matchesQuery(s);
   });
 
   const toggleSpec = (id: string) => {
@@ -390,38 +394,56 @@ export default function SampleInwardingPage() {
                     <label className="block text-xs font-semibold text-slate-700">
             Select Test Parameters ({selectedSpecIds.length} selected • Showing {Math.min(visibleSpecs.length, 60)} of {visibleSpecs.length} matching)
           </label>
-          {React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-4 gap-2 pb-1" },
-            React.createElement("select", {
-              value: discFilter,
-              onChange: (e: React.ChangeEvent<HTMLSelectElement>) => { setDiscFilter(e.target.value); setMatFilter("ALL"); setMethodFilter("ALL"); },
-              className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-            },
-              React.createElement("option", { value: "ALL" }, "1. All Disciplines / Groups (" + availableDisciplines.length + ")"),
-              availableDisciplines.map((d) => React.createElement("option", { key: d, value: d }, d))
+          {React.createElement("div", { className: "space-y-2 pb-1" },
+            React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
+              React.createElement("input", {
+                type: "text",
+                placeholder: "Quick Search across all 1,800+ specs (e.g. Enterobacteriaceae, IS 15185, Drinking Water)...",
+                value: specSearch,
+                onChange: (e: React.ChangeEvent<HTMLInputElement>) => setSpecSearch(e.target.value),
+                className: "flex-1 min-w-[240px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+              }),
+              (discFilter !== "ALL" || matFilter !== "ALL" || paramFilter !== "ALL" || methodFilter !== "ALL" || specSearch) &&
+                React.createElement("button", {
+                  type: "button",
+                  onClick: () => { setDiscFilter("ALL"); setMatFilter("ALL"); setParamFilter("ALL"); setMethodFilter("ALL"); setSpecSearch(""); },
+                  className: "px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700"
+                }, "Reset Filters")
             ),
-            React.createElement("select", {
-              value: matFilter,
-              onChange: (e: React.ChangeEvent<HTMLSelectElement>) => { setMatFilter(e.target.value); setMethodFilter("ALL"); },
-              className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-            },
-              React.createElement("option", { value: "ALL" }, "2. All Materials / Products (" + availableMaterials.length + ")"),
-              availableMaterials.map((m) => React.createElement("option", { key: m, value: m }, m))
-            ),
-            React.createElement("select", {
-              value: methodFilter,
-              onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setMethodFilter(e.target.value),
-              className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-            },
-              React.createElement("option", { value: "ALL" }, "3. All Test Methods (" + availableMethods.length + ")"),
-              availableMethods.map((tm) => React.createElement("option", { key: tm, value: tm }, tm))
-            ),
-            React.createElement("input", {
-              type: "text",
-              placeholder: "4. Search Component / Parameter...",
-              value: specSearch,
-              onChange: (e: React.ChangeEvent<HTMLInputElement>) => setSpecSearch(e.target.value),
-              className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
-            })
+            React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-4 gap-2" },
+              React.createElement("select", {
+                value: discFilter,
+                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setDiscFilter(e.target.value),
+                className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              },
+                React.createElement("option", { value: "ALL" }, "Discipline / Group (" + availableDisciplines.length + ")"),
+                availableDisciplines.map((d) => React.createElement("option", { key: d, value: d }, d))
+              ),
+              React.createElement("select", {
+                value: matFilter,
+                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setMatFilter(e.target.value),
+                className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              },
+                React.createElement("option", { value: "ALL" }, "Materials or Products tested (" + availableMaterials.length + ")"),
+                availableMaterials.map((m) => React.createElement("option", { key: m, value: m }, m))
+              ),
+              React.createElement("select", {
+                value: paramFilter,
+                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setParamFilter(e.target.value),
+                className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              },
+                React.createElement("option", { value: "ALL" }, "Component, parameter (" + availableParams.length + ")"),
+                availableParams.map((p) => React.createElement("option", { key: p, value: p }, p))
+              ),
+              React.createElement("select", {
+                value: methodFilter,
+                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setMethodFilter(e.target.value),
+                className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+              },
+                React.createElement("option", { value: "ALL" }, "Test Method Specification (" + availableMethods.length + ")"),
+                availableMethods.map((tm) => React.createElement("option", { key: tm, value: tm }, tm))
+              )
+            )
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             {visibleSpecs.slice(0, 60).map((spec) => {

@@ -207,6 +207,8 @@ await loadScript(xlsxUrl);
 
         type TextCell = { str: string; x: number; y: number };
         const extracted: ParsedRow[] = [];
+        let lastDisc = "GENERAL TESTING";
+        let lastMat = defaultStandard;
 
         for (let p = startP; p <= endP; p++) {
           setScanStatus(`Scanning page ${p} of ${endP} (${extracted.length} parameters found)...`);
@@ -223,11 +225,11 @@ await loadScript(xlsxUrl);
           const headerSno = items.find((it) => /^S\.No\.?$/i.test(it.str));
           if (!headerSno) continue;
 
-          const headerBand = items.filter((it) => Math.abs(it.y - headerSno.y) <= 22);
-          const col2Start = headerBand.find((it) => /^Discipline/i.test(it.str))?.x ?? 72;
-          const col3Start = headerBand.find((it) => /^Materials/i.test(it.str))?.x ?? 165;
-          const col4Start = headerBand.find((it) => /^Component/i.test(it.str))?.x ?? 240;
-          const col5Start = headerBand.find((it) => /^Test\s*Method/i.test(it.str))?.x ?? 375;
+          const headerBand = items.filter((it) => Math.abs(it.y - headerSno.y) <= 26);
+          const col2Start = headerBand.find((it) => /^Discipline/i.test(it.str))?.x ?? 65;
+          const col3Start = headerBand.find((it) => /^Materials/i.test(it.str))?.x ?? 155;
+          const col4Start = headerBand.find((it) => /^Component/i.test(it.str))?.x ?? 255;
+          const col5Start = headerBand.find((it) => /^Test\s*Method/i.test(it.str))?.x ?? 385;
           const col6Item = headerBand.find((it) => /^Range/i.test(it.str));
           const col6Start = col6Item ? col6Item.x - 5 : 9999;
 
@@ -243,12 +245,15 @@ await loadScript(xlsxUrl);
               .filter((it) => it.y <= topY && it.y > bottomY && it.x >= col3Start - 8)
               .sort((a, b) => b.y - a.y || a.x - b.x);
 
-            const col2Disc = rowCells.filter((c) => c.x >= col2Start - 8 && c.x < col3Start - 8).map((c) => c.str).join(" ").trim();
-            const col3Product = rowCells
+            const rawDisc = rowCells.filter((c) => c.x >= col2Start - 10 && c.x < col3Start - 8).map((c) => c.str).join(" ").trim();
+            if (rawDisc) lastDisc = rawDisc;
+            const col2Disc = rawDisc || lastDisc;
+            const rawProd = rowCells
               .filter((c) => c.x >= col3Start - 8 && c.x < col4Start - 8)
               .map((c) => c.str)
-              .join(" ")
-              .trim();
+              .join(" ").trim();
+            if (rawProd) lastMat = rawProd;
+            const col3Product = rawProd || lastMat;
             const col4Param = rowCells
               .filter((c) => c.x >= col4Start - 8 && c.x < col5Start - 8)
               .map((c) => c.str)
@@ -424,7 +429,7 @@ await loadScript(xlsxUrl);
   const filteredSpecs = specs.filter(
     (s) =>
       s.parameter_name.toLowerCase().includes(search.toLowerCase()) ||
-      s.standard_code.toLowerCase().includes(search.toLowerCase()) ||
+      (s.discipline_group || "").toLowerCase().includes(search.toLowerCase()) || (s.material_product || s.standard_code).toLowerCase().includes(search.toLowerCase()) ||
       s.test_method.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -499,9 +504,10 @@ await loadScript(xlsxUrl);
                 {React.createElement("table", { className: "w-full text-left text-xs" },
                   React.createElement("thead", { className: "bg-slate-50 border-b border-slate-200 text-slate-600" },
                     React.createElement("tr", null,
-                      React.createElement("th", { className: "py-2 px-2" }, "Standard / Matrix"),
-                      React.createElement("th", { className: "py-2 px-2" }, "Parameter Name (Editable)"),
-                      React.createElement("th", { className: "py-2 px-2" }, "Test Method"),
+                      React.createElement("th", { className: "py-2 px-2" }, "Discipline / Group"),
+                      React.createElement("th", { className: "py-2 px-2" }, "Materials or Products tested"),
+                      React.createElement("th", { className: "py-2 px-2" }, "Component, parameter"),
+                      React.createElement("th", { className: "py-2 px-2" }, "Test Method Specification"),
                       React.createElement("th", { className: "py-2 px-2" }, "Unit"),
                       React.createElement("th", { className: "py-2 px-2" }, "Min"),
                       React.createElement("th", { className: "py-2 px-2" }, "Max"),
@@ -511,7 +517,8 @@ await loadScript(xlsxUrl);
                   ),
                   React.createElement("tbody", { className: "divide-y divide-slate-100" },
                     previewRows.map((r, i) => React.createElement("tr", { key: i },
-                      React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "text", value: r.standard_code, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, standard_code: e.target.value }; setPreviewRows(cp); }, className: "w-32 border border-slate-200 rounded px-2 py-1 font-mono text-xs" })),
+                      React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "text", value: r.discipline_group || "", onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, discipline_group: e.target.value }; setPreviewRows(cp); }, className: "w-32 border border-slate-200 rounded px-2 py-1 text-xs" })),
+                      React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "text", value: r.material_product || r.standard_code, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, material_product: e.target.value, standard_code: e.target.value }; setPreviewRows(cp); }, className: "w-36 border border-slate-200 rounded px-2 py-1 text-xs" })),
                       React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "text", value: r.parameter_name, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, parameter_name: e.target.value }; setPreviewRows(cp); }, className: "w-48 border border-slate-200 rounded px-2 py-1 font-medium text-xs" })),
                       React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "text", value: r.test_method, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, test_method: e.target.value }; setPreviewRows(cp); }, className: "w-36 border border-slate-200 rounded px-2 py-1 text-xs" })),
                       React.createElement("td", { className: "py-1.5 px-2" }, React.createElement("input", { type: "text", value: r.unit, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const cp = [...previewRows]; cp[i] = { ...r, unit: e.target.value }; setPreviewRows(cp); }, className: "w-24 border border-slate-200 rounded px-2 py-1 text-xs" })),
@@ -648,10 +655,11 @@ await loadScript(xlsxUrl);
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
               <tr>
-                <th className="py-2.5 px-3 font-medium">Standard</th>
-                <th className="py-2.5 px-3 font-medium">Parameter</th>
+                <th className="py-2.5 px-3 font-medium">Discipline / Group</th>
+                <th className="py-2.5 px-3 font-medium">Materials or Products tested</th>
+                <th className="py-2.5 px-3 font-medium">Component, parameter</th>
+                <th className="py-2.5 px-3 font-medium">Test Method Specification</th>
                 <th className="py-2.5 px-3 font-medium">Range</th>
-                <th className="py-2.5 px-3 font-medium">Method</th>
                 <th className="py-2.5 px-3 font-medium">NABL Scope</th>
                 <th className="py-2.5 px-3 font-medium text-right">Remove</th>
               </tr>
@@ -664,15 +672,16 @@ await loadScript(xlsxUrl);
                   </td>
                 </tr>
               ) : (
-                filteredSpecs.map((spec) => (
+                filteredSpecs.slice(0, 150).map((spec) => (
                   <tr key={spec.id} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 px-3 font-mono text-xs text-slate-700">{spec.standard_code}</td>
-                    <td className="py-2.5 px-3 font-medium text-slate-900">{spec.parameter_name}</td>
-                    <td className="py-2.5 px-3 text-slate-700">
+                    <td className="py-2.5 px-3 text-xs text-slate-600">{spec.discipline_group || "GENERAL"}</td>
+                    <td className="py-2.5 px-3 text-xs font-medium text-slate-800">{spec.material_product || spec.standard_code}</td>
+                    <td className="py-2.5 px-3 font-semibold text-slate-900">{spec.parameter_name}</td>
+                    <td className="py-2.5 px-3 font-mono text-xs text-slate-600">{spec.test_method}</td>
+                    <td className="py-2.5 px-3 text-xs text-slate-700">
                       {spec.min_limit ?? "—"} to {spec.max_limit ?? "—"}{" "}
-                      <span className="text-xs text-slate-500">{spec.unit}</span>
+                      <span className="text-slate-500">{spec.unit}</span>
                     </td>
-                    <td className="py-2.5 px-3 text-slate-600">{spec.test_method}</td>
                     <td className="py-2.5 px-3">
                       {spec.is_accredited ? (
                         <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-teal-50 text-[#0D9488] border border-teal-200">
