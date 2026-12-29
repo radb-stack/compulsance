@@ -26,6 +26,7 @@ type ReviewSample = {
   created_at?: string;
   test_results: {
     id: string;
+    analyst_id?: string | null;
     observed_value: number | null;
     retest_value: number | null;
     is_oos: boolean;
@@ -64,6 +65,7 @@ export default function TmReviewPage() {
   const [pins, setPins] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [signingId, setSigningId] = useState<string | null>(null);
+  const [orgStaffCount, setOrgStaffCount] = useState<number>(1);
   const [clientFilter, setClientFilter] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -78,13 +80,15 @@ export default function TmReviewPage() {
     const { data } = await supabase
       .from("samples")
       .select(
-        "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, test_results(id, observed_value, retest_value, is_oos, capa_notes, spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
+        "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, test_results(id, analyst_id, observed_value, retest_value, is_oos, capa_notes, spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
       )
       .eq("organization_id", orgId)
       .in("status", ["UNDER_REVIEW", "LOCKED"])
       .order("created_at", { ascending: false });
 
     if (data) setSamples(data as unknown as ReviewSample[]);
+    const { count } = await supabase.from("user_profiles").select("id", { count: "exact", head: true }).eq("organization_id", orgId).eq("is_active", true);
+    if (typeof count === "number") setOrgStaffCount(count);
     setLoading(false);
   };
 
@@ -104,10 +108,19 @@ export default function TmReviewPage() {
     if (!orgId || !userId) return;
     setMessage(null);
 
-    if (userRole !== "TECHNICAL_MANAGER" && userRole !== "ADMIN" && userRole !== "QA_HEAD") {
+    if (userRole !== "TECHNICAL_MANAGER" && userRole !== "QA_HEAD") {
       setMessage({
         type: "error",
-        text: "RBAC Violation: Only Technical Manager, QA Head, or Admin can E-Sign reports.",
+        text: "Segregation of Duties (SoD): System Admins and Analysts cannot E-Sign reports. Only Technical Manager or QA Head may authorize COAs.",
+      });
+      return;
+    }
+
+    const testedBySelf = sample.test_results.some((tr) => tr.analyst_id && tr.analyst_id === userId);
+    if (testedBySelf && orgStaffCount > 1) {
+      setMessage({
+        type: "error",
+        text: "Maker-Checker Violation (ISO 17025): You entered bench test data for this sample. Another authorized Technical Manager must review and E-Sign it.",
       });
       return;
     }
