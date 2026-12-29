@@ -76,7 +76,7 @@ export default function DashboardLayout({
   };
 
   return (
-    <div className="flex h-screen bg-[#f8fafc]">
+    <div className="flex h-screen bg-[#f8fafc] print:h-auto print:block">
       {/* Sidebar */}
       <aside
         className={cn(
@@ -214,7 +214,7 @@ export default function DashboardLayout({
         </header>
 
         {/* Page content */}
-        <main className="flex-1 overflow-y-auto p-6">
+        <main className="flex-1 overflow-y-auto print:overflow-visible print:h-auto p-6">
           {children}
         </main>
       </div>

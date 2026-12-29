@@ -41,6 +41,8 @@ export default function VaultPage() {
   const [userMap, setUserMap] = useState<Record<string, { full_name: string; role: string }>>({});
   const [traceSamples, setTraceSamples] = useState<{ id: string; ulr_number: string | null; blind_sample_code: string; client_name: string; sample_description: string; batch_no: string | null; status: string; report_hash: string | null; approved_at: string | null; created_at: string; test_results?: { id: string; observed_value: number | null; status: string; is_oos: boolean; analyst_id: string | null; instruments?: { instrument_code: string; name: string; calibration_due_date: string } | null; spec_masters?: { parameter_name: string; test_method: string; unit: string } | null }[] }[]>([]);
   const [selectedTraceId, setSelectedTraceId] = useState<string>("");
+  const [traceClientFilter, setTraceClientFilter] = useState<string>("ALL");
+  const [traceStatusFilter, setTraceStatusFilter] = useState<string>("ALL");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -95,21 +97,48 @@ export default function VaultPage() {
   });
 
   const handleExportCsv = () => {
-    const headers = ["Timestamp (ISO)", "Action", "Table", "Record ID", "Reason For Change", "Payload"];
-    const rows = filteredLogs.map((l) => [
-      l.created_at,
-      l.action,
-      l.table_name,
-      l.record_id,
-      `"${(l.reason_for_change || "").replace(/"/g, '""')}"`,
-      `"${JSON.stringify(l.new_value || {}).replace(/"/g, '""')}"`,
-    ]);
+    const sampleByRecord: Record<string, { client_name: string; ulr: string; status: string }> = {};
+    traceSamples.forEach((s) => {
+      const info = { client_name: s.client_name, ulr: s.ulr_number || s.blind_sample_code, status: s.status };
+      sampleByRecord[s.id] = info;
+      (s.test_results || []).forEach((tr) => { sampleByRecord[tr.id] = info; });
+    });
+
+    const headers = [
+      "Date & Time",
+      "Performed By",
+      "Role",
+      "Client Name",
+      "ULR / Blind ID",
+      "Lifecycle Status",
+      "Action",
+      "Entity Table",
+      "Reason For Change",
+      "Recorded Snapshot"
+    ];
+    const rows = filteredLogs.map((l) => {
+      const actor = l.user_id && userMap[l.user_id] ? userMap[l.user_id] : { full_name: "System", role: "SYSTEM" };
+      const sInfo = sampleByRecord[l.record_id] || { client_name: "Organization / Master", ulr: "—", status: "—" };
+      const snap = formatSnapshotBadges(l.new_value).join(" | ");
+      return [
+        `"${new Date(l.created_at).toLocaleString()}"`,
+        `"${actor.full_name.replace(/"/g, '""')}"`,
+        actor.role,
+        `"${sInfo.client_name.replace(/"/g, '""')}"`,
+        `"${sInfo.ulr}"`,
+        sInfo.status,
+        l.action,
+        l.table_name,
+        `"${(l.reason_for_change || "").replace(/"/g, '""')}"`,
+        `"${snap.replace(/"/g, '""')}"`,
+      ];
+    });
     const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `ALCOA_Audit_Trail_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `ALCOA_Inspector_Audit_Report_${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
   };
 
@@ -156,7 +185,7 @@ export default function VaultPage() {
         </button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 print:hidden">
         <div className="bg-white rounded-xl border border-slate-200 p-4 flex items-center gap-3">
           <div className="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
             <Lock className="w-5 h-5" />
@@ -190,7 +219,12 @@ export default function VaultPage() {
 
       
       {traceSamples.length > 0 && (() => {
-        const ts = traceSamples.find((x) => x.id === selectedTraceId) || traceSamples[0];
+        const filteredTraceSamples = traceSamples.filter((s) => {
+          if (traceClientFilter !== "ALL" && s.client_name !== traceClientFilter) return false;
+          if (traceStatusFilter !== "ALL" && s.status !== traceStatusFilter) return false;
+          return true;
+        });
+        const ts = filteredTraceSamples.find((x) => x.id === selectedTraceId) || filteredTraceSamples[0] || traceSamples[0];
         const resultIds = new Set((ts.test_results || []).map((r) => r.id));
         const relatedLogs = logs
           .filter((l) => l.record_id === ts.id || resultIds.has(l.record_id))
@@ -205,13 +239,32 @@ export default function VaultPage() {
               ),
               React.createElement("p", { className: "text-xs text-slate-500" }, "Select any sample (or click Random Sample) to demonstrate full chain-of-custody to an assessor.")
             ),
-            React.createElement("div", { className: "flex items-center gap-2" },
+            React.createElement("div", { className: "flex flex-wrap items-center gap-2 print:hidden" },
+              React.createElement("select", {
+                value: traceClientFilter,
+                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setTraceClientFilter(e.target.value),
+                className: "rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+              },
+                React.createElement("option", { value: "ALL" }, "All Clients"),
+                Array.from(new Set(traceSamples.map((x) => x.client_name))).map((cn) => React.createElement("option", { key: cn, value: cn }, cn))
+              ),
+              React.createElement("select", {
+                value: traceStatusFilter,
+                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setTraceStatusFilter(e.target.value),
+                className: "rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+              },
+                React.createElement("option", { value: "ALL" }, "All Lifecycle Statuses"),
+                React.createElement("option", { value: "IN_TESTING" }, "IN_TESTING (Pending Bench)"),
+                React.createElement("option", { value: "OOS_CAPA" }, "OOS_CAPA (Hold)"),
+                React.createElement("option", { value: "UNDER_REVIEW" }, "UNDER_REVIEW (Awaiting TM)"),
+                React.createElement("option", { value: "LOCKED" }, "LOCKED (E-Signed COA)")
+              ),
               React.createElement("select", {
                 value: ts.id,
                 onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setSelectedTraceId(e.target.value),
                 className: "rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono bg-white"
               },
-                traceSamples.map((s) => React.createElement("option", { key: s.id, value: s.id }, (s.ulr_number || s.blind_sample_code) + " — " + s.client_name))
+                filteredTraceSamples.map((s) => React.createElement("option", { key: s.id, value: s.id }, (s.ulr_number || s.blind_sample_code) + " — " + s.client_name + " [" + s.status + "]"))
               ),
               React.createElement("button", {
                 type: "button",
@@ -317,7 +370,20 @@ export default function VaultPage() {
                 </tr>
               ) : (
                 filteredLogs.map((entry) => (
-                  <tr key={entry.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={entry.id}
+                    onClick={() => {
+                      const matched = traceSamples.find((s) => s.id === entry.record_id || (s.test_results || []).some((tr) => tr.id === entry.record_id));
+                      if (matched) {
+                        setTraceClientFilter("ALL");
+                        setTraceStatusFilter("ALL");
+                        setSelectedTraceId(matched.id);
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }
+                    }}
+                    title="Click row to view full End-to-End Chain of Custody above"
+                    className="hover:bg-teal-50/50 cursor-pointer"
+                  >
                     <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">
                       {new Date(entry.created_at).toLocaleString()}
                     </td>
