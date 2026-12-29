@@ -39,6 +39,8 @@ export default function VaultPage() {
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [userMap, setUserMap] = useState<Record<string, { full_name: string; role: string }>>({});
+  const [traceSamples, setTraceSamples] = useState<{ id: string; ulr_number: string | null; blind_sample_code: string; client_name: string; sample_description: string; batch_no: string | null; status: string; report_hash: string | null; approved_at: string | null; created_at: string; test_results?: { id: string; observed_value: number | null; status: string; is_oos: boolean; analyst_id: string | null; instruments?: { instrument_code: string; name: string; calibration_due_date: string } | null; spec_masters?: { parameter_name: string; test_method: string; unit: string } | null }[] }[]>([]);
+  const [selectedTraceId, setSelectedTraceId] = useState<string>("");
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -61,6 +63,16 @@ export default function VaultPage() {
 
       if (auditData) setLogs(auditData as AuditEntry[]);
       const { data: staffRows } = await supabase.from("user_profiles").select("id, full_name, role").eq("organization_id", orgId);
+      const { data: sTrace } = await supabase
+        .from("samples")
+        .select("id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, status, report_hash, approved_at, created_at, test_results(id, observed_value, status, is_oos, analyst_id, instruments(instrument_code, name, calibration_due_date), spec_masters(parameter_name, test_method, unit))")
+        .eq("organization_id", orgId)
+        .order("created_at", { ascending: false })
+        .limit(50);
+      if (sTrace && sTrace.length > 0) {
+        setTraceSamples(sTrace as any);
+        setSelectedTraceId(sTrace[0].id);
+      }
       if (staffRows) {
         const map: Record<string, { full_name: string; role: string }> = {};
         staffRows.forEach((u: { id: string; full_name: string; role: string }) => { map[u.id] = { full_name: u.full_name, role: u.role }; });
@@ -175,6 +187,77 @@ export default function VaultPage() {
           </div>
         </div>
       </div>
+
+      
+      {traceSamples.length > 0 && (() => {
+        const ts = traceSamples.find((x) => x.id === selectedTraceId) || traceSamples[0];
+        const resultIds = new Set((ts.test_results || []).map((r) => r.id));
+        const relatedLogs = logs
+          .filter((l) => l.record_id === ts.id || resultIds.has(l.record_id))
+          .slice()
+          .reverse();
+        return React.createElement("div", { className: "bg-white rounded-xl border-2 border-[#0D9488]/30 shadow-sm p-5 space-y-4" },
+          React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3" },
+            React.createElement("div", null,
+              React.createElement("h2", { className: "text-sm font-bold text-slate-900 flex items-center gap-2" },
+                React.createElement(ShieldCheck, { className: "w-4 h-4 text-[#0D9488]" }),
+                "NABL Vertical Audit — End-to-End Sample Lifecycle Trace"
+              ),
+              React.createElement("p", { className: "text-xs text-slate-500" }, "Select any sample (or click Random Sample) to demonstrate full chain-of-custody to an assessor.")
+            ),
+            React.createElement("div", { className: "flex items-center gap-2" },
+              React.createElement("select", {
+                value: ts.id,
+                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setSelectedTraceId(e.target.value),
+                className: "rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono bg-white"
+              },
+                traceSamples.map((s) => React.createElement("option", { key: s.id, value: s.id }, (s.ulr_number || s.blind_sample_code) + " — " + s.client_name))
+              ),
+              React.createElement("button", {
+                type: "button",
+                onClick: () => { const rnd = traceSamples[Math.floor(Math.random() * traceSamples.length)]; if (rnd) setSelectedTraceId(rnd.id); },
+                className: "bg-teal-50 hover:bg-teal-100 text-[#0D9488] border border-teal-200 text-xs font-semibold px-3 py-1.5 rounded-lg"
+              }, "Pick Random Sample")
+            )
+          ),
+          React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-4 gap-3 text-xs" },
+            React.createElement("div", { className: "p-3 rounded-lg bg-slate-50 border border-slate-200" },
+              React.createElement("div", { className: "text-[10px] font-bold uppercase text-slate-500" }, "1. Customer & Inwarding"),
+              React.createElement("div", { className: "font-bold text-slate-900 mt-1" }, ts.client_name),
+              React.createElement("div", { className: "text-slate-600" }, ts.sample_description + (ts.batch_no ? " (Batch: " + ts.batch_no + ")" : "")),
+              React.createElement("div", { className: "font-mono text-[11px] text-[#0D9488] mt-1" }, (ts.ulr_number || "Non-Accredited") + " • " + ts.blind_sample_code)
+            ),
+            React.createElement("div", { className: "p-3 rounded-lg bg-slate-50 border border-slate-200" },
+              React.createElement("div", { className: "text-[10px] font-bold uppercase text-slate-500" }, "2. Bench Execution & Equipment"),
+              (ts.test_results || []).slice(0, 3).map((tr, i) =>
+                React.createElement("div", { key: i, className: "mt-1 text-slate-700" },
+                  React.createElement("span", { className: "font-semibold" }, (tr.spec_masters?.parameter_name === "Parameter" ? tr.spec_masters?.test_method : tr.spec_masters?.parameter_name) + ": "),
+                  React.createElement("span", null, (tr.observed_value ?? "Pending") + " " + (tr.spec_masters?.unit || "")),
+                  tr.instruments && React.createElement("div", { className: "text-[10px] text-slate-500 font-mono" }, "Inst: " + tr.instruments.instrument_code + " (Cal Due: " + tr.instruments.calibration_due_date + ")")
+                )
+              )
+            ),
+            React.createElement("div", { className: "p-3 rounded-lg bg-slate-50 border border-slate-200" },
+              React.createElement("div", { className: "text-[10px] font-bold uppercase text-slate-500" }, "3. TM E-Sign & COA Release"),
+              React.createElement("div", { className: "font-bold text-slate-900 mt-1" }, "Status: " + ts.status),
+              React.createElement("div", { className: "text-slate-600" }, ts.approved_at ? "Signed: " + new Date(ts.approved_at).toLocaleString() : "Awaiting TM E-Sign"),
+              ts.report_hash && React.createElement("div", { className: "font-mono text-[10px] text-emerald-700 truncate mt-1" }, "SHA-256: " + ts.report_hash.slice(0, 20) + "...")
+            ),
+            React.createElement("div", { className: "p-3 rounded-lg bg-slate-50 border border-slate-200" },
+              React.createElement("div", { className: "text-[10px] font-bold uppercase text-slate-500" }, "4. Chronological Audit Steps (" + relatedLogs.length + ")"),
+              relatedLogs.length === 0
+                ? React.createElement("div", { className: "text-slate-400 mt-1" }, "No events logged yet")
+                : relatedLogs.map((lg, idx) => {
+                    const who = lg.user_id && userMap[lg.user_id] ? userMap[lg.user_id].full_name : "System";
+                    return React.createElement("div", { key: idx, className: "mt-1 text-[11px] text-slate-700" },
+                      React.createElement("span", { className: "font-semibold text-[#0D9488]" }, (idx + 1) + ". " + lg.action + ": "),
+                      React.createElement("span", null, (lg.reason_for_change || lg.table_name) + " — by " + who)
+                    );
+                  })
+            )
+          )
+        );
+      })()}
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
