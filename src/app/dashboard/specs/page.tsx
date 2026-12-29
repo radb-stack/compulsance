@@ -19,6 +19,8 @@ import {
 type SpecMaster = {
   id: string;
   organization_id: string;
+  discipline_group?: string | null;
+  material_product?: string | null;
   standard_code: string;
   parameter_name: string;
   unit: string;
@@ -30,6 +32,8 @@ type SpecMaster = {
 };
 
 type ParsedRow = {
+  discipline_group?: string;
+  material_product?: string;
   standard_code: string;
   parameter_name: string;
   unit: string;
@@ -68,7 +72,10 @@ export default function SpecMasterPage() {
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [previewRows, setPreviewRows] = useState<ParsedRow[]>([]);
   const [pdfStartPage, setPdfStartPage] = useState(1);
-  const [pdfEndPage, setPdfEndPage] = useState(5);
+  const [pdfEndPage, setPdfEndPage] = useState(250);
+  const [scanStatus, setScanStatus] = useState("");
+  const [discFilter, setDiscFilter] = useState("ALL");
+  const [matFilter, setMatFilter] = useState("ALL");
   const [defaultStandard, setDefaultStandard] = useState("IS 10500 / FSSAI");
   const [importMode, setImportMode] = useState<"ACCREDITED" | "NON_ACCREDITED">("ACCREDITED");
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -96,7 +103,7 @@ export default function SpecMasterPage() {
     if (!orgId) return;
     setLoading(true);
     const [{ data: specData }, { data: instData }] = await Promise.all([
-      supabase.from("spec_masters").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }),
+      supabase.from("spec_masters").select("*").eq("organization_id", orgId).order("id", { ascending: true }).limit(5000),
       supabase.from("instruments").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }),
     ]);
     if (specData) setSpecs(specData as SpecMaster[]);
@@ -173,6 +180,8 @@ await loadScript(xlsxUrl);
             const maxVal = get(/max|upper|limit/i);
             const accVal = get(/accredit|nabl|scope/i);
             return {
+              discipline_group: get(/discipline|group/i) || "GENERAL TESTING",
+              material_product: get(/material|product|matrix/i) || defaultStandard,
               standard_code: get(/standard|product|matrix/i) || defaultStandard,
               parameter_name,
               unit: get(/unit|uom/i) || "mg/L",
@@ -200,6 +209,7 @@ await loadScript(xlsxUrl);
         const extracted: ParsedRow[] = [];
 
         for (let p = startP; p <= endP; p++) {
+          setScanStatus(`Scanning page ${p} of ${endP} (${extracted.length} parameters found)...`);
           const page = await pdf.getPage(p);
           const content = await page.getTextContent();
           const items: TextCell[] = content.items
@@ -214,6 +224,7 @@ await loadScript(xlsxUrl);
           if (!headerSno) continue;
 
           const headerBand = items.filter((it) => Math.abs(it.y - headerSno.y) <= 22);
+          const col2Start = headerBand.find((it) => /^Discipline/i.test(it.str))?.x ?? 72;
           const col3Start = headerBand.find((it) => /^Materials/i.test(it.str))?.x ?? 165;
           const col4Start = headerBand.find((it) => /^Component/i.test(it.str))?.x ?? 240;
           const col5Start = headerBand.find((it) => /^Test\s*Method/i.test(it.str))?.x ?? 375;
@@ -232,6 +243,7 @@ await loadScript(xlsxUrl);
               .filter((it) => it.y <= topY && it.y > bottomY && it.x >= col3Start - 8)
               .sort((a, b) => b.y - a.y || a.x - b.x);
 
+            const col2Disc = rowCells.filter((c) => c.x >= col2Start - 8 && c.x < col3Start - 8).map((c) => c.str).join(" ").trim();
             const col3Product = rowCells
               .filter((c) => c.x >= col3Start - 8 && c.x < col4Start - 8)
               .map((c) => c.str)
@@ -262,6 +274,8 @@ await loadScript(xlsxUrl);
             const isQualitative = /qualitative|present|absent|pass\/fail/i.test(col6Range);
 
             extracted.push({
+              discipline_group: (col2Disc || "GENERAL TESTING").slice(0, 120),
+              material_product: (col3Product || defaultStandard).slice(0, 120),
               standard_code: (col3Product || defaultStandard).slice(0, 80),
               parameter_name: (col4Param || "Parameter").slice(0, 120),
               unit: col6Range ? (isQualitative ? "Present / Absent" : unitMatch ? unitMatch[1] : "As per Scope") : "As per Method",
@@ -297,7 +311,24 @@ await loadScript(xlsxUrl);
       is_accredited: r.is_accredited,
     }));
 
-    const { error } = await supabase.from("spec_masters").insert(payload);
+    const fullPayload = previewRows.map((r) => ({
+      organization_id: orgId,
+      discipline_group: r.discipline_group || "GENERAL TESTING",
+      material_product: r.material_product || r.standard_code,
+      standard_code: r.standard_code,
+      parameter_name: r.parameter_name,
+      unit: r.unit,
+      min_limit: r.min_limit,
+      max_limit: r.max_limit,
+      measurement_uncertainty: "± 5%",
+      test_method: r.test_method,
+      is_accredited: r.is_accredited,
+    }));
+    let error = null;
+    for (let i = 0; i < fullPayload.length; i += 400) {
+      const res = await supabase.from("spec_masters").insert(fullPayload.slice(i, i + 400));
+      if (res.error) { error = res.error; break; }
+    }
     if (error) {
       setMessage({ type: "error", text: error.message });
     } else {
@@ -307,10 +338,10 @@ await loadScript(xlsxUrl);
         table_name: "spec_masters",
         record_id: orgId,
         action: "INSERT",
-        new_value: { imported_count: payload.length },
-        reason_for_change: `Uploaded ${payload.length} NABL Scope parameters via Excel/PDF`,
+        new_value: { imported_count: fullPayload.length },
+        reason_for_change: `Uploaded ${fullPayload.length} NABL Scope parameters via Excel/PDF`,
       });
-      setMessage({ type: "success", text: `Imported ${payload.length} parameters into Spec Master!` });
+      setMessage({ type: "success", text: `Imported ${fullPayload.length} parameters into Spec Master!` });
       setPreviewRows([]);
       setShowUploadModal(false);
       fetchAll();

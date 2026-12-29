@@ -14,6 +14,8 @@ import {
 
 type SpecMaster = {
   id: string;
+  discipline_group?: string | null;
+  material_product?: string | null;
   standard_code: string;
   parameter_name: string;
   unit: string;
@@ -53,6 +55,10 @@ export default function SampleInwardingPage() {
   const [clients, setClients] = useState<{ id: string; client_code: string; company_name: string; address: string | null }[]>([]);
   const [samples, setSamples] = useState<SampleRecord[]>([]);
   const [selectedSpecIds, setSelectedSpecIds] = useState<string[]>([]);
+  const [discFilter, setDiscFilter] = useState("ALL");
+  const [matFilter, setMatFilter] = useState("ALL");
+  const [methodFilter, setMethodFilter] = useState("ALL");
+  const [specSearch, setSpecSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -73,7 +79,7 @@ export default function SampleInwardingPage() {
     const [{ data: specList }, { data: sampleList }, { data: clientList }] = await Promise.all([
       supabase
         .from("spec_masters")
-        .select("id, standard_code, parameter_name, unit, min_limit, max_limit, test_method, is_accredited")
+        .select("id, discipline_group, material_product, standard_code, parameter_name, unit, min_limit, max_limit, test_method, is_accredited").limit(5000)
         .eq("organization_id", orgId)
         .order("parameter_name"),
       supabase
@@ -92,6 +98,40 @@ export default function SampleInwardingPage() {
   useEffect(() => {
     loadData();
   }, [orgId]);
+
+
+  const availableDisciplines = Array.from(new Set(specs.map((s) => s.discipline_group || "GENERAL").filter(Boolean))).sort();
+  const availableMaterials = Array.from(
+    new Set(
+      specs
+        .filter((s) => discFilter === "ALL" || (s.discipline_group || "GENERAL") === discFilter)
+        .map((s) => s.material_product || s.standard_code || "General Matrix")
+        .filter(Boolean)
+    )
+  ).sort();
+
+  const availableMethods = Array.from(
+    new Set(
+      specs
+        .filter((s) => (discFilter === "ALL" || (s.discipline_group || "GENERAL") === discFilter) && (matFilter === "ALL" || (s.material_product || s.standard_code || "General") === matFilter))
+        .map((s) => s.test_method || "As per Method")
+        .filter(Boolean)
+    )
+  ).sort();
+
+  const visibleSpecs = specs.filter((s) => {
+    const d = s.discipline_group || "GENERAL";
+    const m = s.material_product || s.standard_code || "General Matrix";
+    if (discFilter !== "ALL" && d !== discFilter) return false;
+    if (matFilter !== "ALL" && m !== matFilter) return false;
+    if (methodFilter !== "ALL" && (s.test_method || "As per Method") !== methodFilter) return false;
+    if (specSearch) {
+      const q = specSearch.toLowerCase();
+      const hay = `${d} ${m} ${s.parameter_name} ${s.test_method}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
 
   const toggleSpec = (id: string) => {
     setSelectedSpecIds((prev) =>
@@ -347,11 +387,44 @@ export default function SampleInwardingPage() {
         </div>
 
         <div className="space-y-2">
-          <label className="block text-xs font-semibold text-slate-700">
-            Select Test Parameters ({selectedSpecIds.length} selected)
+                    <label className="block text-xs font-semibold text-slate-700">
+            Select Test Parameters ({selectedSpecIds.length} selected • Showing {Math.min(visibleSpecs.length, 60)} of {visibleSpecs.length} matching)
           </label>
+          {React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-4 gap-2 pb-1" },
+            React.createElement("select", {
+              value: discFilter,
+              onChange: (e: React.ChangeEvent<HTMLSelectElement>) => { setDiscFilter(e.target.value); setMatFilter("ALL"); setMethodFilter("ALL"); },
+              className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            },
+              React.createElement("option", { value: "ALL" }, "1. All Disciplines / Groups (" + availableDisciplines.length + ")"),
+              availableDisciplines.map((d) => React.createElement("option", { key: d, value: d }, d))
+            ),
+            React.createElement("select", {
+              value: matFilter,
+              onChange: (e: React.ChangeEvent<HTMLSelectElement>) => { setMatFilter(e.target.value); setMethodFilter("ALL"); },
+              className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            },
+              React.createElement("option", { value: "ALL" }, "2. All Materials / Products (" + availableMaterials.length + ")"),
+              availableMaterials.map((m) => React.createElement("option", { key: m, value: m }, m))
+            ),
+            React.createElement("select", {
+              value: methodFilter,
+              onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setMethodFilter(e.target.value),
+              className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            },
+              React.createElement("option", { value: "ALL" }, "3. All Test Methods (" + availableMethods.length + ")"),
+              availableMethods.map((tm) => React.createElement("option", { key: tm, value: tm }, tm))
+            ),
+            React.createElement("input", {
+              type: "text",
+              placeholder: "4. Search Component / Parameter...",
+              value: specSearch,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) => setSpecSearch(e.target.value),
+              className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+            })
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-            {specs.map((spec) => {
+            {visibleSpecs.slice(0, 60).map((spec) => {
               const checked = selectedSpecIds.includes(spec.id);
               return (
                 <div
@@ -372,6 +445,9 @@ export default function SampleInwardingPage() {
                     />
                     <div>
                       <div className="text-sm font-semibold text-slate-900">{spec.parameter_name === "Parameter" && spec.standard_code !== "Parameter" ? spec.standard_code : spec.parameter_name}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {(spec.material_product || spec.standard_code)} • Method: <span className="font-mono">{spec.test_method}</span>
+                      </div>
                       <div className="text-xs text-slate-600">
                         Range: {spec.min_limit ?? "0"} to {spec.max_limit ?? "—"} <span className="font-medium">{spec.unit}</span>
                       </div>
