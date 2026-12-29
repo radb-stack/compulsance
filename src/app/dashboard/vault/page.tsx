@@ -39,7 +39,7 @@ export default function VaultPage() {
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [userMap, setUserMap] = useState<Record<string, { full_name: string; role: string }>>({});
-  const [traceSamples, setTraceSamples] = useState<{ id: string; ulr_number: string | null; blind_sample_code: string; client_name: string; sample_description: string; batch_no: string | null; status: string; report_hash: string | null; approved_at: string | null; created_at: string; test_results?: { id: string; observed_value: number | null; status: string; is_oos: boolean; analyst_id: string | null; instruments?: { instrument_code: string; name: string; calibration_due_date: string } | null; spec_masters?: { parameter_name: string; test_method: string; unit: string } | null }[] }[]>([]);
+  const [traceSamples, setTraceSamples] = useState<{ id: string; ulr_number: string | null; blind_sample_code: string; client_name: string; sample_description: string; batch_no: string | null; status: string; report_hash: string | null; approved_at: string | null; created_at: string; test_results?: { id: string; observed_value: number | null; retest_value: number | null; capa_notes: string | null; status: string; is_oos: boolean; analyst_id: string | null; instruments?: { instrument_code: string; name: string; calibration_due_date: string } | null; spec_masters?: { parameter_name: string; test_method: string; unit: string; min_limit: number | null; max_limit: number | null } | null }[] }[]>([]);
   const [selectedTraceId, setSelectedTraceId] = useState<string>("");
   const [traceClientFilter, setTraceClientFilter] = useState<string>("ALL");
   const [traceStatusFilter, setTraceStatusFilter] = useState<string>("ALL");
@@ -67,7 +67,7 @@ export default function VaultPage() {
       const { data: staffRows } = await supabase.from("user_profiles").select("id, full_name, role").eq("organization_id", orgId);
       const { data: sTrace } = await supabase
         .from("samples")
-        .select("id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, status, report_hash, approved_at, created_at, test_results(id, observed_value, status, is_oos, analyst_id, instruments(instrument_code, name, calibration_due_date), spec_masters(parameter_name, test_method, unit))")
+        .select("id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, status, report_hash, approved_at, created_at, test_results(id, observed_value, retest_value, capa_notes, status, is_oos, analyst_id, instruments(instrument_code, name, calibration_due_date), spec_masters(parameter_name, test_method, unit, min_limit, max_limit))")
         .eq("organization_id", orgId)
         .order("created_at", { ascending: false })
         .limit(50);
@@ -280,15 +280,30 @@ export default function VaultPage() {
               React.createElement("div", { className: "text-slate-600" }, ts.sample_description + (ts.batch_no ? " (Batch: " + ts.batch_no + ")" : "")),
               React.createElement("div", { className: "font-mono text-[11px] text-[#0D9488] mt-1" }, (ts.ulr_number || "Non-Accredited") + " • " + ts.blind_sample_code)
             ),
-            React.createElement("div", { className: "p-3 rounded-lg bg-slate-50 border border-slate-200" },
-              React.createElement("div", { className: "text-[10px] font-bold uppercase text-slate-500" }, "2. Bench Execution & Equipment"),
-              (ts.test_results || []).slice(0, 3).map((tr, i) =>
-                React.createElement("div", { key: i, className: "mt-1 text-slate-700" },
-                  React.createElement("span", { className: "font-semibold" }, (tr.spec_masters?.parameter_name === "Parameter" ? tr.spec_masters?.test_method : tr.spec_masters?.parameter_name) + ": "),
-                  React.createElement("span", null, (tr.observed_value ?? "Pending") + " " + (tr.spec_masters?.unit || "")),
-                  tr.instruments && React.createElement("div", { className: "text-[10px] text-slate-500 font-mono" }, "Inst: " + tr.instruments.instrument_code + " (Cal Due: " + tr.instruments.calibration_due_date + ")")
-                )
-              )
+            React.createElement("div", { className: "p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2" },
+              React.createElement("div", { className: "text-[10px] font-bold uppercase text-slate-500" }, "2. Bench Execution & Equipment (" + (ts.test_results || []).length + " Tests)"),
+              (ts.test_results || []).map((tr, i) => {
+                const trLogs = logs.filter((l) => l.record_id === tr.id).slice().reverse();
+                const latestLog = trLogs[trLogs.length - 1];
+                const analystName = (tr.analyst_id && userMap[tr.analyst_id]?.full_name) || (latestLog?.user_id && userMap[latestLog.user_id]?.full_name) || "Analyst";
+                const recordedAt = latestLog ? new Date(latestLog.created_at).toLocaleString() : "—";
+                const hadOos = tr.is_oos || trLogs.some((l) => Boolean((l.new_value as any)?.is_oos));
+                const specMin = tr.spec_masters?.min_limit ?? 0;
+                const specMax = tr.spec_masters?.max_limit ?? "—";
+                const unit = tr.spec_masters?.unit || "";
+                const label = tr.spec_masters?.parameter_name === "Parameter" ? tr.spec_masters?.test_method : tr.spec_masters?.parameter_name;
+                return React.createElement("div", { key: i, className: "p-2 rounded bg-white border border-slate-200/80 text-[11px] space-y-0.5" },
+                  React.createElement("div", { className: "font-semibold text-slate-900 flex items-center justify-between gap-1" },
+                    React.createElement("span", null, label),
+                    hadOos && React.createElement("span", { className: "px-1.5 py-0.2 rounded bg-red-100 text-red-700 text-[9px] font-bold" }, "OOS RESOLVED")
+                  ),
+                  React.createElement("div", { className: "text-slate-600" }, "Spec Limit: ", React.createElement("span", { className: "font-mono font-medium" }, specMin + " to " + specMax + " " + unit)),
+                  React.createElement("div", { className: "text-slate-800" }, "Recorded Value: ", React.createElement("span", { className: "font-bold text-[#0D9488]" }, (tr.observed_value ?? "Pending") + " " + unit), tr.retest_value !== null && tr.retest_value !== undefined ? React.createElement("span", { className: "text-amber-700 font-semibold" }, " • Retest: " + tr.retest_value + " " + unit) : null),
+                  tr.capa_notes && React.createElement("div", { className: "text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded text-[10px]" }, "CAPA: " + tr.capa_notes),
+                  tr.instruments && React.createElement("div", { className: "text-[10px] text-slate-500 font-mono" }, "Inst: " + tr.instruments.instrument_code + " (Due: " + tr.instruments.calibration_due_date + ")"),
+                  React.createElement("div", { className: "text-[10px] text-slate-500" }, "By: " + analystName + " • " + recordedAt)
+                );
+              })
             ),
             React.createElement("div", { className: "p-3 rounded-lg bg-slate-50 border border-slate-200" },
               React.createElement("div", { className: "text-[10px] font-bold uppercase text-slate-500" }, "3. TM E-Sign & COA Release"),
