@@ -92,12 +92,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signIn = useCallback(
     async (email: string, password: string) => {
+      if (typeof window !== "undefined") sessionStorage.setItem("compulsance_tab_auth", "1");
       const { error } = await supabase.auth.signInWithPassword({
         email,
         password,
       });
-      if (error) return { error: error.message };
-      if (typeof window !== "undefined") sessionStorage.setItem("compulsance_tab_auth", "1");
+      if (error) {
+        if (typeof window !== "undefined") sessionStorage.removeItem("compulsance_tab_auth");
+        return { error: error.message };
+      }
       return { error: null };
     },
     [supabase]
