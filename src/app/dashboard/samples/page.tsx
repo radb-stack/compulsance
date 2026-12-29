@@ -46,6 +46,8 @@ export default function SampleInwardingPage() {
 
   const orgId = session?.profile?.organization_id || session?.organization?.id;
   const userId = session?.profile?.id;
+  const certValidUntil = (session?.organization as { nabl_valid_until?: string | null } | undefined)?.nabl_valid_until || "";
+  const isCertExpired = Boolean(certValidUntil && certValidUntil < new Date().toISOString().slice(0, 10));
 
   const [specs, setSpecs] = useState<SpecMaster[]>([]);
   const [clients, setClients] = useState<{ id: string; client_code: string; company_name: string; address: string | null }[]>([]);
@@ -117,6 +119,14 @@ export default function SampleInwardingPage() {
     setMessage(null);
 
     const chosenSpecs = specs.filter((s) => selectedSpecIds.includes(s.id));
+    if (isCertExpired && chosenSpecs.some((s) => s.is_accredited)) {
+      setSubmitting(false);
+      setMessage({
+        type: "error",
+        text: `ULR BLOCKED (NABL-133): Your NABL Certificate expired on ${certValidUntil}. Renew your certificate in Step 2 before issuing Accredited ULR reports.`,
+      });
+      return;
+    }
     const accreditedSpecs = chosenSpecs.filter((s) => s.is_accredited);
     const nonAccreditedSpecs = chosenSpecs.filter((s) => !s.is_accredited);
 
@@ -240,9 +250,15 @@ export default function SampleInwardingPage() {
       <form onSubmit={handleRegisterSample} className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-5">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <h2 className="text-base font-semibold text-slate-800">New Sample Receipt & Custody Check</h2>
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0D9488] bg-teal-50 px-2.5 py-1 rounded-full">
-            <Split className="w-3.5 h-3.5" /> NABL Auto-Split Active
-          </span>
+          {isCertExpired ? (
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700 bg-red-50 border border-red-200 px-3 py-1 rounded-full">
+              <ShieldAlert className="w-3.5 h-3.5" /> NABL Expired ({certValidUntil}) — ULR Disabled
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0D9488] bg-teal-50 px-2.5 py-1 rounded-full">
+              <Split className="w-3.5 h-3.5" /> NABL Auto-Split Active
+            </span>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
