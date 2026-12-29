@@ -225,53 +225,48 @@ await loadScript(xlsxUrl);
           const headerSno = items.find((it) => /^S\.No\.?$/i.test(it.str));
           if (!headerSno) continue;
 
-          const headerBand = items.filter((it) => Math.abs(it.y - headerSno.y) <= 26);
-          const col2Start = headerBand.find((it) => /^Discipline/i.test(it.str))?.x ?? 65;
-          const col3Start = headerBand.find((it) => /^Materials/i.test(it.str))?.x ?? 155;
-          const col4Start = headerBand.find((it) => /^Component/i.test(it.str))?.x ?? 255;
-          const col5Start = headerBand.find((it) => /^Test\s*Method/i.test(it.str))?.x ?? 385;
+          const headerBand = items.filter((it) => Math.abs(it.y - headerSno.y) <= 30);
+          const xSno = headerSno.x;
+          const xDisc = headerBand.find((it) => /Discipline/i.test(it.str))?.x ?? (xSno + 32);
+          const xMat = headerBand.find((it) => /Materials/i.test(it.str))?.x ?? (xDisc + 85);
+          const xComp = headerBand.find((it) => /Component/i.test(it.str))?.x ?? (xMat + 115);
+          const xMeth = headerBand.find((it) => /Test\s*Method/i.test(it.str))?.x ?? (xComp + 125);
           const col6Item = headerBand.find((it) => /^Range/i.test(it.str));
-          const col6Start = col6Item ? col6Item.x - 5 : 9999;
+          const xRange = col6Item ? col6Item.x : 9999;
+
+          // Use midpoints between header X coordinates so wrapped left-aligned cells never bleed across columns
+          const bDisc = (xSno + xDisc) / 2;
+          const bMat = (xDisc + xMat) / 2;
+          const bComp = (xMat + xComp) / 2;
+          const bMeth = (xComp + xMeth) / 2;
+          const bRange = xRange < 9999 ? (xMeth + xRange) / 2 : 9999;
+
+          const headerBottomY = Math.min(...headerBand.map((it) => it.y)) - 6;
 
           const rowAnchors = items
-            .filter((it) => it.x < col3Start - 40 && it.y < headerSno.y - 25 && it.y > 65 && /^\d{1,4}$/.test(it.str))
+            .filter((it) => it.x < bDisc && it.y < headerBottomY && it.y > 55 && /^\d{1,4}$/.test(it.str))
             .sort((a, b) => b.y - a.y);
 
           for (let i = 0; i < rowAnchors.length; i++) {
-            const topY = rowAnchors[i].y + 8;
-            const bottomY = i + 1 < rowAnchors.length ? rowAnchors[i + 1].y + 8 : 65;
+            const topY = i === 0 ? headerBottomY : (rowAnchors[i - 1].y + rowAnchors[i].y) / 2;
+            const bottomY = i + 1 < rowAnchors.length ? (rowAnchors[i].y + rowAnchors[i + 1].y) / 2 : 55;
 
             const rowCells = items
-              .filter((it) => it.y <= topY && it.y > bottomY && it.x >= col3Start - 8)
+              .filter((it) => it.y <= topY && it.y > bottomY && it.x >= bDisc)
               .sort((a, b) => b.y - a.y || a.x - b.x);
 
-            const rawDisc = rowCells.filter((c) => c.x >= col2Start - 10 && c.x < col3Start - 8).map((c) => c.str).join(" ").trim();
+            const cleanJoin = (arr: TextCell[]) => arr.map((c) => c.str).join(" ").replace(/\s+/g, " ").trim();
+
+            const rawDisc = cleanJoin(rowCells.filter((c) => c.x >= bDisc && c.x < bMat));
+            const rawProd = cleanJoin(rowCells.filter((c) => c.x >= bMat && c.x < bComp));
+            const col4Param = cleanJoin(rowCells.filter((c) => c.x >= bComp && c.x < bMeth));
+            const col5Method = cleanJoin(rowCells.filter((c) => c.x >= bMeth && c.x < bRange));
+            const col6Range = bRange < 9999 ? cleanJoin(rowCells.filter((c) => c.x >= bRange)) : "";
+
             if (rawDisc) lastDisc = rawDisc;
-            const col2Disc = rawDisc || lastDisc;
-            const rawProd = rowCells
-              .filter((c) => c.x >= col3Start - 8 && c.x < col4Start - 8)
-              .map((c) => c.str)
-              .join(" ").trim();
             if (rawProd) lastMat = rawProd;
+            const col2Disc = rawDisc || lastDisc;
             const col3Product = rawProd || lastMat;
-            const col4Param = rowCells
-              .filter((c) => c.x >= col4Start - 8 && c.x < col5Start - 8)
-              .map((c) => c.str)
-              .join(" ")
-              .trim();
-            const col5Method = rowCells
-              .filter((c) => c.x >= col5Start - 8 && c.x < col6Start)
-              .map((c) => c.str)
-              .join(" ")
-              .trim();
-            const col6Range =
-              col6Start < 9999
-                ? rowCells
-                    .filter((c) => c.x >= col6Start)
-                    .map((c) => c.str)
-                    .join(" ")
-                    .trim()
-                : "";
 
             if (!col4Param && !col5Method) continue;
 
@@ -279,20 +274,29 @@ await loadScript(xlsxUrl);
             const isQualitative = /qualitative|present|absent|pass\/fail/i.test(col6Range);
 
             extracted.push({
-              discipline_group: (col2Disc || "GENERAL TESTING").slice(0, 120),
-              material_product: (col3Product || defaultStandard).slice(0, 120),
-              standard_code: (col3Product || defaultStandard).slice(0, 80),
-              parameter_name: (col4Param || "Parameter").slice(0, 120),
+              discipline_group: (col2Disc || "GENERAL TESTING").slice(0, 150),
+              material_product: (col3Product || defaultStandard).slice(0, 180),
+              standard_code: (col3Product || defaultStandard).slice(0, 120),
+              parameter_name: (col4Param || "Parameter").slice(0, 180),
               unit: col6Range ? (isQualitative ? "Present / Absent" : unitMatch ? unitMatch[1] : "As per Scope") : "As per Method",
               min_limit: 0,
               max_limit: null,
-              test_method: (col5Method || "As per NABL Scope").slice(0, 80),
+              test_method: (col5Method || "As per NABL Scope").slice(0, 220),
               is_accredited: importMode === "ACCREDITED",
             });
           }
         }
 
-        setPreviewRows(extracted);
+        // Deduplicate exact identical rows across pages
+        const seenKeys = new Set<string>();
+        const uniqueExtracted = extracted.filter((r) => {
+          const k = `${r.discipline_group}|${r.material_product}|${r.parameter_name}|${r.test_method}`.toLowerCase().replace(/\s+/g, " ");
+          if (seenKeys.has(k)) return false;
+          seenKeys.add(k);
+          return true;
+        });
+
+        setPreviewRows(uniqueExtracted);
       } else {
         setMessage({ type: "error", text: "Please upload an .xlsx, .xls, .csv, or .pdf file." });
       }
