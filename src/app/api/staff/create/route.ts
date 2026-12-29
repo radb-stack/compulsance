@@ -4,7 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { organization_id, full_name, email, default_password, role, allowed_modules, allowed_client_ids, esign_pin } = body;
+    const { organization_id, emp_id, full_name, email, default_password, role, allowed_modules, allowed_client_ids, esign_pin } = body;
 
     if (!organization_id || !email || !default_password || !full_name) {
       return NextResponse.json({ error: "Missing required staff fields" }, { status: 400 });
@@ -36,6 +36,7 @@ export async function POST(req: NextRequest) {
     const { error: profileErr } = await adminClient.from("user_profiles").upsert({
       id: authData.user.id,
       organization_id,
+      emp_id: emp_id ? emp_id.trim().toUpperCase() : null,
       full_name: full_name.trim(),
       email: email.trim().toLowerCase(),
       role: role || "ANALYST",

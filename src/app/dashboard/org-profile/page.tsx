@@ -28,6 +28,7 @@ const ALL_MODULES = [
 ];
 type StaffMember = {
   id: string;
+  emp_id?: string | null;
   full_name: string;
   email: string;
   role: string;
@@ -88,7 +89,8 @@ export default function OrgProfilePage() {
   const [newPasswordInput, setNewPasswordInput] = useState("");
   const [availableRoles, setAvailableRoles] = useState<string[]>(["ANALYST", "TECHNICAL_MANAGER", "QA_HEAD", "ADMIN"]);
   const [customRoleInput, setCustomRoleInput] = useState("");
-  const [newStaff, setNewStaff] = useState({ full_name: "", email: "", default_password: "", role: "", esign_pin: "", allowed_modules: ["samples", "bench"] as string[], allowed_client_ids: [] as string[] });
+  const [newStaff, setNewStaff] = useState({ emp_id: "", full_name: "", email: "", default_password: "", role: "", esign_pin: "", allowed_modules: ["samples", "bench"] as string[], allowed_client_ids: [] as string[] });
+  const [editingStaff, setEditingStaff] = useState<{ id: string; emp_id: string; full_name: string; email: string; original_email: string; new_password: string } | null>(null);
 
   const parseDmyToIso = (raw: string): string => {
     const m = raw.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
@@ -104,7 +106,7 @@ export default function OrgProfilePage() {
         supabase.from("organizations").select("*").eq("id", orgId).single(),
         supabase
           .from("user_profiles")
-          .select("id, full_name, email, role, esign_pin_hash, is_active, allowed_modules, allowed_client_ids, password_updated_at, pin_updated_at")
+          .select("id, emp_id, full_name, email, role, esign_pin_hash, is_active, allowed_modules, allowed_client_ids, password_updated_at, pin_updated_at")
           .eq("organization_id", orgId)
           .order("created_at", { ascending: true }),
       ]);
@@ -401,9 +403,9 @@ export default function OrgProfilePage() {
     const json = await res.json();
     if (!res.ok) setMessage({ type: "error", text: json.error || "Failed to create user" });
     else {
-      setNewStaff({ full_name: "", email: "", default_password: "", role: "", esign_pin: "", allowed_modules: ["samples", "bench"], allowed_client_ids: orgClients.length > 0 ? [orgClients[0].id] : [] });
+      setNewStaff({ emp_id: "", full_name: "", email: "", default_password: "", role: "", esign_pin: "", allowed_modules: ["samples", "bench"], allowed_client_ids: orgClients.length > 0 ? [orgClients[0].id] : [] });
       setMessage({ type: "success", text: "Staff user onboarded!" });
-      const { data } = await supabase.from("user_profiles").select("id, full_name, email, role, esign_pin_hash, is_active, allowed_modules, allowed_client_ids, password_updated_at, pin_updated_at").eq("organization_id", orgId).order("created_at", { ascending: true });
+      const { data } = await supabase.from("user_profiles").select("id, emp_id, full_name, email, role, esign_pin_hash, is_active, allowed_modules, allowed_client_ids, password_updated_at, pin_updated_at").eq("organization_id", orgId).order("created_at", { ascending: true });
       if (data) setStaff(data as StaffMember[]);
     }
     setSaving(false);
@@ -427,13 +429,70 @@ export default function OrgProfilePage() {
 
   const handleUpdateUserRole = async (m: StaffMember, nextRole: string) => {
     if (!nextRole || nextRole === m.role) return;
+    if (m.role === "ADMIN" && nextRole !== "ADMIN") {
+      const activeAdmins = staff.filter((s) => s.role === "ADMIN" && s.is_active);
+      if (activeAdmins.length <= 1) {
+        return setMessage({ type: "error", text: "Cannot change role of the last remaining Admin. Assign another Admin first." });
+      }
+    }
     const { error } = await supabase.from("user_profiles").update({ role: nextRole }).eq("id", m.id);
-    if (error) {
-      setMessage({ type: "error", text: error.message });
-    } else {
+    if (error) setMessage({ type: "error", text: error.message });
+    else {
       setStaff((prev) => prev.map((s) => (s.id === m.id ? { ...s, role: nextRole } : s)));
       setMessage({ type: "success", text: "Updated role for " + m.full_name + " to " + nextRole });
     }
+  };
+
+  const handleSaveEditedStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStaff || !orgId) return;
+    const emailChanged = editingStaff.email.trim().toLowerCase() !== editingStaff.original_email.trim().toLowerCase();
+    if (emailChanged && editingStaff.new_password.trim().length < 6) {
+      return setMessage({ type: "error", text: "Email ID was modified — enter a Default Temporary Password (min 6 chars) for the updated login." });
+    }
+    setSaving(true);
+    const res = await fetch("/api/staff/manage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "UPDATE",
+        target_user_id: editingStaff.id,
+        organization_id: orgId,
+        emp_id: editingStaff.emp_id,
+        full_name: editingStaff.full_name,
+        email: editingStaff.email,
+        new_password: editingStaff.new_password,
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) setMessage({ type: "error", text: json.error || "Failed to update user" });
+    else {
+      setStaff((prev) => prev.map((s) => (s.id === editingStaff.id ? { ...s, emp_id: editingStaff.emp_id.trim().toUpperCase(), full_name: editingStaff.full_name.trim(), email: editingStaff.email.trim().toLowerCase() } : s)));
+      setEditingStaff(null);
+      setMessage({ type: "success", text: "Staff profile updated!" });
+    }
+    setSaving(false);
+  };
+
+  const handleOffboardStaff = async (m: StaffMember) => {
+    if (!orgId) return;
+    if (m.role === "ADMIN" && staff.filter((s) => s.role === "ADMIN" && s.is_active).length <= 1) {
+      return setMessage({ type: "error", text: "Cannot offboard the sole remaining Admin. Promote another user to Admin first." });
+    }
+    if (!window.confirm(`Offboard and delete user "${m.full_name}" (${m.emp_id || m.email})? Historical audit logs will remain preserved.`)) return;
+    setSaving(true);
+    const res = await fetch("/api/staff/manage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "DELETE", target_user_id: m.id, organization_id: orgId }),
+    });
+    const json = await res.json();
+    if (!res.ok) setMessage({ type: "error", text: json.error || "Failed to offboard user" });
+    else {
+      setStaff((prev) => prev.filter((s) => s.id !== m.id));
+      setMessage({ type: "success", text: `Offboarded ${m.full_name} (${m.emp_id || m.email}).` });
+    }
+    setSaving(false);
   };
 
   const handleToggleUserModule = async (m: StaffMember, key: string) => {
@@ -738,7 +797,8 @@ export default function OrgProfilePage() {
               React.createElement("button", { type: "button", onClick: handleAddCustomRole, className: "bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold px-3 py-1 rounded-lg" }, "+ Add Role")
             )
           ),
-          React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-5 gap-2" },
+          React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-6 gap-2" },
+            React.createElement("input", { type: "text", placeholder: "EMP ID * (e.g. EMP-101)", value: newStaff.emp_id, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, emp_id: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono", required: true }),
             React.createElement("input", { type: "text", placeholder: "Full Name *", value: newStaff.full_name, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, full_name: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
             React.createElement("input", { type: "email", placeholder: "Login Email *", value: newStaff.email, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, email: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
             React.createElement("input", { type: "text", placeholder: "Default Temp PW *", value: newStaff.default_password, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewStaff({ ...newStaff, default_password: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
@@ -773,6 +833,20 @@ export default function OrgProfilePage() {
             React.createElement("button", { type: "submit", disabled: saving, className: "bg-[#0D9488] text-white text-xs font-semibold px-4 py-1.5 rounded-lg ml-auto" }, "Create Staff Account")
           )
         ),
+
+        editingStaff && React.createElement("form", { onSubmit: handleSaveEditedStaff, className: "bg-amber-50 p-4 rounded-xl border border-amber-300 space-y-2.5" },
+          React.createElement("div", { className: "text-xs font-bold text-amber-900" }, "Edit Staff Details: " + editingStaff.original_email),
+          React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-4 gap-2" },
+            React.createElement("input", { type: "text", placeholder: "EMP ID *", value: editingStaff.emp_id, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setEditingStaff({ ...editingStaff, emp_id: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono", required: true }),
+            React.createElement("input", { type: "text", placeholder: "Full Name *", value: editingStaff.full_name, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setEditingStaff({ ...editingStaff, full_name: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
+            React.createElement("input", { type: "email", placeholder: "Email ID *", value: editingStaff.email, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setEditingStaff({ ...editingStaff, email: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs", required: true }),
+            React.createElement("input", { type: "text", placeholder: editingStaff.email.trim().toLowerCase() !== editingStaff.original_email.trim().toLowerCase() ? "New Default PW * (Required)" : "New Default PW (Optional)", value: editingStaff.new_password, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setEditingStaff({ ...editingStaff, new_password: e.target.value }), className: "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" })
+          ),
+          React.createElement("div", { className: "flex justify-end gap-2" },
+            React.createElement("button", { type: "button", onClick: () => setEditingStaff(null), className: "px-3 py-1 text-xs rounded border border-slate-300 bg-white text-slate-700" }, "Cancel"),
+            React.createElement("button", { type: "submit", disabled: saving, className: "px-3.5 py-1 text-xs font-semibold rounded bg-slate-900 text-white" }, "Save Changes")
+          )
+        ),
         React.createElement("div", { className: "overflow-x-auto" },
           React.createElement("table", { className: "w-full text-left text-xs" },
             React.createElement("thead", { className: "bg-slate-50 text-slate-600 border-b border-slate-200" },
@@ -790,10 +864,13 @@ export default function OrgProfilePage() {
                 const pinDue = isOver90Days(m.pin_updated_at);
                 const mods = m.allowed_modules && m.allowed_modules.length > 0 ? m.allowed_modules : ALL_MODULES.map((x) => x.key);
                 return React.createElement("tr", { key: m.id },
-                  React.createElement("td", { className: "py-2.5 px-3" }, React.createElement("div", { className: "font-semibold text-slate-900" }, m.full_name), React.createElement("div", { className: "text-[11px] text-slate-500 mb-1" }, m.email),
+                  React.createElement("td", { className: "py-2.5 px-3" }, React.createElement("div", { className: "font-semibold text-slate-900 flex items-center gap-1.5" },
+                      m.emp_id && React.createElement("span", { className: "font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200" }, m.emp_id),
+                      React.createElement("span", null, m.full_name)
+                    ), React.createElement("div", { className: "text-[11px] text-slate-500 mb-1" }, m.email),
                     React.createElement("select", {
                       value: m.role,
-                      disabled: m.id === userId,
+                      
                       onChange: (e: React.ChangeEvent<HTMLSelectElement>) => handleUpdateUserRole(m, e.target.value),
                       className: "rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-800 disabled:opacity-60"
                     },
@@ -831,7 +908,9 @@ export default function OrgProfilePage() {
                   ),
                   React.createElement("td", { className: "py-2.5 px-3 text-right" }, React.createElement("div", { className: "inline-flex items-center gap-1.5" },
                     React.createElement("input", { type: "password", maxLength: 6, placeholder: "4-6 digits", value: pinInputs[m.id] || "", onChange: (e: React.ChangeEvent<HTMLInputElement>) => setPinInputs((prev) => ({ ...prev, [m.id]: e.target.value })), className: "w-20 rounded border border-slate-300 px-2 py-1 text-xs" }),
-                    React.createElement("button", { type: "button", onClick: () => handleSavePin(m), className: "bg-slate-900 text-white text-xs px-2.5 py-1 rounded" }, "Set PIN")
+                    React.createElement("button", { type: "button", onClick: () => handleSavePin(m), className: "bg-slate-900 text-white text-xs px-2.5 py-1 rounded" }, "Set PIN"),
+                    React.createElement("button", { type: "button", onClick: () => setEditingStaff({ id: m.id, emp_id: m.emp_id || "", full_name: m.full_name, email: m.email, original_email: m.email, new_password: "" }), className: "border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs px-2 py-1 rounded" }, "Edit"),
+                    React.createElement("button", { type: "button", onClick: () => handleOffboardStaff(m), className: "border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs px-2 py-1 rounded" }, "Offboard")
                   ))
                 );
               })
