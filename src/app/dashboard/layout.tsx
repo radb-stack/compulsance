@@ -1,5 +1,7 @@
 "use client";
 
+import React from "react";
+
 import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
@@ -17,6 +19,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
+import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -47,12 +50,66 @@ export default function DashboardLayout({
   const pathname = usePathname();
   const { session, signOut, updateComplianceMode } = useAuth();
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mustResetPw, setMustResetPw] = useState(false);
+  const [resetReason, setResetReason] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [resetErr, setResetErr] = useState("");
+  const [resetSaving, setResetSaving] = useState(false);
 
+  
   useEffect(() => {
     if (!session) {
       router.push("/login");
+      return;
     }
-  }, [session, router]);
+    if (typeof window !== "undefined" && !sessionStorage.getItem("compulsance_tab_auth")) {
+      signOut().then(() => router.push("/login"));
+      return;
+    }
+    const prof = session.profile as unknown as { id?: string; must_change_password?: boolean | null; password_updated_at?: string | null } | null;
+    if (prof) {
+      const over90 = prof.password_updated_at && (Date.now() - new Date(prof.password_updated_at).getTime()) / 86400000 >= 90;
+      if (prof.must_change_password) {
+        setResetReason("First-Time Login Security Policy: Please replace your temporary default password before accessing the lab.");
+        setMustResetPw(true);
+      } else if (over90) {
+        setResetReason("90-Day Password Rotation Policy: Your login password has expired after 3 months. Set a new password to continue.");
+        setMustResetPw(true);
+      }
+    }
+  }, [session, router, signOut]);
+
+  const handleMandatoryPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetErr("");
+    if (newPw.length < 6) return setResetErr("New password must be at least 6 characters.");
+    if (newPw !== confirmPw) return setResetErr("Passwords do not match.");
+    if (newPin && !/^\d{4,6}$/.test(newPin)) return setResetErr("E-Sign PIN must be 4 to 6 numeric digits.");
+    setResetSaving(true);
+    const sb = createClient();
+    const { error } = await sb.auth.updateUser({ password: newPw });
+    if (error) {
+      setResetSaving(false);
+      return setResetErr(error.message);
+    }
+    const uid = session?.profile?.id;
+    if (uid) {
+      const updates: Record<string, unknown> = {
+        must_change_password: false,
+        password_updated_at: new Date().toISOString(),
+      };
+      if (newPin) {
+        updates.esign_pin_hash = newPin;
+        updates.pin_updated_at = new Date().toISOString();
+      }
+      await sb.from("user_profiles").update(updates).eq("id", uid);
+    }
+    setResetSaving(false);
+    setMustResetPw(false);
+  };
+
 
   if (!session) {
     return null;
@@ -77,6 +134,32 @@ export default function DashboardLayout({
 
   return (
     <div className="flex h-screen bg-[#f8fafc] print:h-auto print:block">
+      {mustResetPw && React.createElement("div", { className: "fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-4" },
+        React.createElement("form", { onSubmit: handleMandatoryPasswordReset, className: "bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4" },
+          React.createElement("div", { className: "flex items-center gap-2 text-slate-900 font-bold text-lg" },
+            React.createElement(ShieldCheck, { className: "w-6 h-6 text-[#0D9488]" }),
+            "Mandatory Password Update"
+          ),
+          React.createElement("p", { className: "text-xs text-slate-600 leading-relaxed" }, resetReason),
+          resetErr && React.createElement("div", { className: "p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs" }, resetErr),
+          React.createElement("div", { className: "space-y-3" },
+            React.createElement("div", null,
+              React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, "New Permanent Password *"),
+              React.createElement("input", { type: "password", required: true, minLength: 6, placeholder: "Min 6 characters", value: newPw, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewPw(e.target.value), className: "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" })
+            ),
+            React.createElement("div", null,
+              React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, "Confirm New Password *"),
+              React.createElement("input", { type: "password", required: true, minLength: 6, placeholder: "Re-enter new password", value: confirmPw, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setConfirmPw(e.target.value), className: "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" })
+            ),
+            React.createElement("div", null,
+              React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, "Set / Update 4–6 Digit E-Sign PIN (Optional)"),
+              React.createElement("input", { type: "password", maxLength: 6, placeholder: "e.g. 4829", value: newPin, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setNewPin(e.target.value), className: "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono" })
+            )
+          ),
+          React.createElement("button", { type: "submit", disabled: resetSaving, className: "w-full bg-[#0D9488] hover:bg-[#0f766e] text-white text-sm font-semibold py-2.5 rounded-lg" }, resetSaving ? "Updating..." : "Save & Enter Workspace")
+        )
+      )}
+
       {/* Sidebar */}
       <aside
         className={cn(
