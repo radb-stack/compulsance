@@ -14,6 +14,7 @@ import {
 
 type AuditEntry = {
   id: string;
+  user_id?: string | null;
   table_name: string;
   record_id: string;
   action: string;
@@ -35,6 +36,9 @@ export default function VaultPage() {
   const [lockedCount, setLockedCount] = useState<number>(0);
   const [search, setSearch] = useState("");
   const [actionFilter, setActionFilter] = useState("ALL");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [userMap, setUserMap] = useState<Record<string, { full_name: string; role: string }>>({});
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -44,7 +48,7 @@ export default function VaultPage() {
       const [{ data: auditData }, { count }] = await Promise.all([
         supabase
           .from("audit_logs")
-          .select("id, table_name, record_id, action, reason_for_change, new_value, created_at")
+          .select("id, user_id, table_name, record_id, action, reason_for_change, new_value, created_at")
           .eq("organization_id", orgId)
           .order("created_at", { ascending: false })
           .limit(200),
@@ -56,6 +60,12 @@ export default function VaultPage() {
       ]);
 
       if (auditData) setLogs(auditData as AuditEntry[]);
+      const { data: staffRows } = await supabase.from("user_profiles").select("id, full_name, role").eq("organization_id", orgId);
+      if (staffRows) {
+        const map: Record<string, { full_name: string; role: string }> = {};
+        staffRows.forEach((u: { id: string; full_name: string; role: string }) => { map[u.id] = { full_name: u.full_name, role: u.role }; });
+        setUserMap(map);
+      }
       setLockedCount(count || 0);
       setLoading(false);
     }
@@ -64,7 +74,11 @@ export default function VaultPage() {
 
   const filteredLogs = logs.filter((entry) => {
     const matchesAction = actionFilter === "ALL" || entry.action === actionFilter;
-    const text = `${entry.table_name} ${entry.action} ${entry.reason_for_change || ""} ${JSON.stringify(entry.new_value || {})}`.toLowerCase();
+    const day = entry.created_at.slice(0, 10);
+    if (fromDate && day < fromDate) return false;
+    if (toDate && day > toDate) return false;
+    const actor = entry.user_id && userMap[entry.user_id] ? `${userMap[entry.user_id].full_name} ${userMap[entry.user_id].role}` : "";
+    const text = `${entry.table_name} ${entry.action} ${actor} ${entry.reason_for_change || ""} ${JSON.stringify(entry.new_value || {})}`.toLowerCase();
     return matchesAction && text.includes(search.toLowerCase());
   });
 
@@ -184,7 +198,13 @@ export default function VaultPage() {
             <option value="INSERT">INSERT (Creation)</option>
             <option value="UPDATE">UPDATE (Modification)</option>
             <option value="ESIGN_LOCK">ESIGN_LOCK (TM Approval)</option>
+            <option value="EXPORT">EXPORT (Archive / Audit)</option>
           </select>
+          <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} title="From Date" className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
+          <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} title="To Date" className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" />
+          <button type="button" onClick={() => window.print()} className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3 py-1.5 rounded-lg print:hidden">
+            Print / PDF Assessor Packet
+          </button>
         </div>
 
         <div className="overflow-x-auto">
@@ -192,6 +212,7 @@ export default function VaultPage() {
             <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
               <tr>
                 <th className="py-2.5 px-3 font-medium">Timestamp</th>
+                <th className="py-2.5 px-3 font-medium">Performed By (ALCOA++)</th>
                 <th className="py-2.5 px-3 font-medium">Action</th>
                 <th className="py-2.5 px-3 font-medium">Entity Table</th>
                 <th className="py-2.5 px-3 font-medium">Reason For Change</th>
@@ -216,6 +237,10 @@ export default function VaultPage() {
                   <tr key={entry.id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 px-3 font-mono text-slate-600 whitespace-nowrap">
                       {new Date(entry.created_at).toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <div className="font-semibold text-slate-800">{entry.user_id && userMap[entry.user_id] ? userMap[entry.user_id].full_name : "System"}</div>
+                      <div className="text-[10px] text-slate-500">{entry.user_id && userMap[entry.user_id] ? userMap[entry.user_id].role : "AUTOMATED"}</div>
                     </td>
                     <td className="py-2.5 px-3">
                       <span
