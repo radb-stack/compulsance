@@ -71,6 +71,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const { data: authListener } = supabase.auth.onAuthStateChange(
       async (event, authSession) => {
         if (event === "SIGNED_OUT") {
+          if (typeof window !== "undefined") sessionStorage.removeItem("compulsance_tab_auth");
           setSession(null);
           router.push("/login");
           return;
@@ -96,6 +97,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         password,
       });
       if (error) return { error: error.message };
+      if (typeof window !== "undefined") sessionStorage.setItem("compulsance_tab_auth", "1");
       return { error: null };
     },
     [supabase]
@@ -116,6 +118,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (error) return { error: error.message };
       if (!data.user) return { error: "Failed to create user" };
+      if (typeof window !== "undefined") sessionStorage.setItem("compulsance_tab_auth", "1");
 
       const { error: orgError } = await supabase.from("organizations").insert({
         name: labName,
