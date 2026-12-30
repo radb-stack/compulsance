@@ -90,7 +90,7 @@ export default function StatutoryPortalPage() {
     async function loadLockedReports() {
       if (!orgId) return;
       setLoading(true);
-      const { data } = await supabase
+      let { data, error: qErr } = await supabase
         .from("samples")
         .select(
           "id, client_id, ulr_number, blind_sample_code, client_name, client_address, sample_description, batch_no, tamper_seal_intact, holding_time_valid, is_accredited_report, status, report_hash, approved_at, revision_number, amended_from_ulr, amendment_reason, superseded_by_ulr, test_results(id, spec_id, instrument_id, analyst_id, observed_value, retest_value, is_oos, capa_notes, spec_masters(standard_code, parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
@@ -99,6 +99,15 @@ export default function StatutoryPortalPage() {
         .eq("status", "LOCKED")
         .order("approved_at", { ascending: false });
 
+      if (qErr) {
+        const fb = await supabase
+          .from("samples")
+          .select("id, client_id, ulr_number, blind_sample_code, client_name, client_address, sample_description, batch_no, tamper_seal_intact, holding_time_valid, is_accredited_report, status, report_hash, approved_at, test_results(id, spec_id, instrument_id, analyst_id, observed_value, retest_value, is_oos, capa_notes, spec_masters(standard_code, parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))")
+          .eq("organization_id", orgId)
+          .eq("status", "LOCKED")
+          .order("approved_at", { ascending: false });
+        data = fb.data as any;
+      }
       if (data) {
         const list = data as unknown as LockedReport[];
         setReports(list);
