@@ -38,7 +38,7 @@ type BenchTestRow = {
     status: string;
     client_id?: string | null;
     assigned_to_user_id?: string | null;
-    raw_data_files?: { name: string; url: string; uploaded_at: string; uploaded_by: string }[] | null;
+    raw_data_files?: { name: string; url: string; uploaded_at: string; uploaded_by: string; locked?: boolean }[] | null;
   };
   spec_masters: {
     parameter_name: string;
@@ -73,7 +73,7 @@ export default function BlindBenchPage() {
   const [submitModal, setSubmitModal] = useState<{ sampleId: string; blindCode: string; fileCount: number; testCount: number } | null>(null);
   const [analystPinInput, setAnalystPinInput] = useState("");
   const [savedAnalystPin, setSavedAnalystPin] = useState<string | null>(null);
-  const [pushbackNotes, setPushbackNotes] = useState<Record<string, { reason: string; at: string }>>({});
+  const [pushbackNotes, setPushbackNotes] = useState<Record<string, { reason: string; at: string; rawTs: string }>>({});
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const loadBench = async () => {
@@ -114,10 +114,10 @@ export default function BlindBenchPage() {
       .eq("table_name", "samples")
       .order("created_at", { ascending: false })
       .limit(200);
-    const pbMap: Record<string, { reason: string; at: string }> = {};
+    const pbMap: Record<string, { reason: string; at: string; rawTs: string }> = {};
     (pbLogs || []).forEach((lg: { record_id: string; created_at: string; new_value?: { status?: string; pushback_reason?: string } | null }) => {
       if (lg.new_value?.status === "IN_TESTING" && lg.new_value?.pushback_reason && !pbMap[lg.record_id]) {
-        pbMap[lg.record_id] = { reason: lg.new_value.pushback_reason, at: new Date(lg.created_at).toLocaleString() };
+        pbMap[lg.record_id] = { reason: lg.new_value.pushback_reason, at: new Date(lg.created_at).toLocaleString(), rawTs: lg.created_at };
       }
     });
     setPushbackNotes(pbMap);
@@ -353,6 +353,10 @@ export default function BlindBenchPage() {
     }
     const existingFiles = Array.isArray(sampleObj.raw_data_files) ? sampleObj.raw_data_files : [];
     const removed = existingFiles[idx];
+    const pbInfo = pushbackNotes[sampleId];
+    if (removed?.locked || (pbInfo && removed?.uploaded_at && new Date(removed.uploaded_at) <= new Date(pbInfo.rawTs))) {
+      return setMessage({ type: "error", text: "ALCOA++ Lock: Prior raw data files from an earlier submission cannot be removed. Upload a new corrected file instead." });
+    }
     const nextFiles = existingFiles.filter((_, i) => i !== idx);
     const { error } = await supabase.from("samples").update({ raw_data_files: nextFiles }).eq("id", sampleId);
     if (!error && orgId) {
@@ -379,11 +383,16 @@ export default function BlindBenchPage() {
       });
       return;
     }
-    const fileCount = Array.isArray(sampleRows[0]?.samples?.raw_data_files) ? sampleRows[0].samples.raw_data_files!.length : 0;
-    if (fileCount === 0) {
+    const allFiles = Array.isArray(sampleRows[0]?.samples?.raw_data_files) ? sampleRows[0].samples.raw_data_files! : [];
+    const fileCount = allFiles.length;
+    const pbRecord = pushbackNotes[sampleId];
+    const hasNewAfterPushback = !pbRecord || allFiles.some((f) => !f.locked && f.uploaded_at && new Date(f.uploaded_at) > new Date(pbRecord.rawTs));
+    if (fileCount === 0 || !hasNewAfterPushback) {
       setMessage({
         type: "error",
-        text: "ISO 17025 ALCOA++ Required: Upload at least 1 Raw Data / Worksheet file before submitting to Technical Manager.",
+        text: pbRecord
+          ? "ISO 17025 Cl. 7.10 Required: Upload at least 1 NEW corrected Raw Data / Worksheet file after TM pushback before resubmitting."
+          : "ISO 17025 ALCOA++ Required: Upload at least 1 Raw Data / Worksheet file before submitting to Technical Manager.",
       });
       return;
     }
@@ -401,7 +410,10 @@ export default function BlindBenchPage() {
       return setMessage({ type: "error", text: "Invalid Analyst PIN. Submission to Technical Manager blocked." });
     }
     const { sampleId, blindCode, fileCount, testCount } = submitModal;
-    await supabase.from("samples").update({ status: "UNDER_REVIEW" }).eq("id", sampleId);
+    const curFiles = Array.isArray(rows.find((r) => r.sample_id === sampleId)?.samples?.raw_data_files)
+      ? rows.find((r) => r.sample_id === sampleId)!.samples.raw_data_files!.map((f) => ({ ...f, locked: true }))
+      : [];
+    await supabase.from("samples").update({ status: "UNDER_REVIEW", raw_data_files: curFiles }).eq("id", sampleId);
     await supabase.from("audit_logs").insert({
       organization_id: orgId,
       user_id: userId,
@@ -572,7 +584,9 @@ export default function BlindBenchPage() {
           const sampleRows = rows.filter((r) => r.sample_id === sampleId);
           const sampleInfo = sampleRows[0].samples;
           const completedCount = sampleRows.filter((r) => r.status === "COMPLETED").length;
-          const hasRawFiles = Array.isArray(sampleInfo.raw_data_files) && sampleInfo.raw_data_files.length > 0;
+          const pbItem = pushbackNotes[sampleId];
+          const sampleFilesList = Array.isArray(sampleInfo.raw_data_files) ? sampleInfo.raw_data_files : [];
+          const hasRawFiles = sampleFilesList.length > 0 && (!pbItem || sampleFilesList.some((f) => !f.locked && f.uploaded_at && new Date(f.uploaded_at) > new Date(pbItem.rawTs)));
           const hasCalNcHold = sampleRows.some((r) => r.status === "OOS_HOLD" && isInstrumentExpired(r.instrument_id));
           const allRecorded = sampleRows.every((r) => r.status === "COMPLETED" || (r.status === "OOS_HOLD" && isInstrumentExpired(r.instrument_id)));
           const allCompleted = allRecorded && hasRawFiles;
@@ -643,17 +657,23 @@ export default function BlindBenchPage() {
                     React.createElement("span", { className: "font-semibold " + (files.length === 0 ? "text-red-700" : "text-slate-700") }, "Raw Data / Worksheets * (" + files.length + "):"),
                     files.length === 0
                       ? React.createElement("span", { className: "text-red-600 font-medium" }, "Required — attach at least 1 raw worksheet / instrument printout to unlock TM submission")
-                      : files.map((f, idx) =>
-                          React.createElement("span", { key: idx, className: "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-slate-300 text-slate-800" },
+                      : files.map((f, idx) => {
+                          const pb = pushbackNotes[sampleId];
+                          const isFileLocked = Boolean(f.locked) || Boolean(pb && f.uploaded_at && new Date(f.uploaded_at) <= new Date(pb.rawTs));
+                          return React.createElement("span", {
+                            key: idx,
+                            className: "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border " + (isFileLocked ? "bg-slate-100 border-slate-300 text-slate-600" : "bg-white border-teal-300 text-slate-800")
+                          },
+                            isFileLocked && React.createElement(Lock, { className: "w-3 h-3 text-slate-500" }),
                             React.createElement("a", { href: f.url, target: "_blank", rel: "noreferrer", className: "text-[#0D9488] hover:underline font-medium max-w-[180px] truncate" }, f.name),
-                            canEditFiles && React.createElement("button", {
+                            canEditFiles && !isFileLocked && React.createElement("button", {
                               type: "button",
                               onClick: () => handleRemoveRawData(sampleId, sampleInfo.blind_sample_code, idx),
-                              title: "Remove file (allowed before TM submission)",
+                              title: "Remove newly uploaded file",
                               className: "text-slate-400 hover:text-red-600 font-bold"
                             }, "×")
-                          )
-                        )
+                          );
+                        })
                   ),
                   canEditFiles && React.createElement("label", { className: "inline-flex items-center gap-1.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-semibold px-3 py-1.5 rounded-lg cursor-pointer" },
                     uploadingSampleId === sampleId ? "Uploading..." : "+ Upload Raw Data (Multi-File)",
