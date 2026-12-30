@@ -161,7 +161,7 @@ export default function TmReviewPage() {
   const loadReviewQueue = async () => {
     if (!orgId) return;
     setLoading(true);
-    const { data } = await supabase
+    let { data, error: qError } = await supabase
       .from("samples")
       .select(
         "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, raw_data_files, test_results(id, analyst_id, observed_value, retest_value, is_oos, capa_notes, instruments(instrument_code, name, calibration_due_date, status), spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
@@ -169,6 +169,19 @@ export default function TmReviewPage() {
       .eq("organization_id", orgId)
       .in("status", showSigned ? ["UNDER_REVIEW", "LOCKED"] : ["UNDER_REVIEW"])
       .order("created_at", { ascending: false });
+
+    if (qError) {
+      const fb = await supabase
+        .from("samples")
+        .select(
+          "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, raw_data_files, test_results(id, analyst_id, observed_value, retest_value, is_oos, capa_notes, spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
+        )
+        .eq("organization_id", orgId)
+        .in("status", showSigned ? ["UNDER_REVIEW", "LOCKED"] : ["UNDER_REVIEW"])
+        .order("created_at", { ascending: false });
+      data = fb.data as any;
+      if (fb.error) setMessage({ type: "error", text: fb.error.message });
+    }
 
     if (data) setSamples(data as unknown as ReviewSample[]);
 
