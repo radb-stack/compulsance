@@ -74,6 +74,7 @@ export default function SpecMasterPage() {
   const [pdfStartPage, setPdfStartPage] = useState(1);
   const [pdfEndPage, setPdfEndPage] = useState(250);
   const [scanStatus, setScanStatus] = useState("");
+  const [skippedDuplicates, setSkippedDuplicates] = useState<string[]>([]);
   const [discFilter, setDiscFilter] = useState("ALL");
   const [matFilter, setMatFilter] = useState("ALL");
   const [paramFilter, setParamFilter] = useState("ALL");
@@ -157,12 +158,54 @@ export default function SpecMasterPage() {
     a.click();
   };
 
+  
+  const makeSpecKey = (d: string, m: string, p: string, tm: string, acc: boolean) =>
+    [d, m, p, tm, acc ? "ACC" : "NONACC"]
+      .map((x) => (x || "").toLowerCase().replace(/\s+/g, " ").trim())
+      .join("|");
+
+  const filterDuplicateRows = (rows: ParsedRow[]) => {
+    const existingKeys = new Set(
+      specs.map((sp) =>
+        makeSpecKey(
+          sp.discipline_group || "GENERAL TESTING",
+          sp.material_product || sp.standard_code,
+          sp.parameter_name,
+          sp.test_method,
+          sp.is_accredited
+        )
+      )
+    );
+    const seenInBatch = new Set<string>();
+    const unique: ParsedRow[] = [];
+    const dups: string[] = [];
+
+    for (const r of rows) {
+      const k = makeSpecKey(
+        r.discipline_group || "GENERAL TESTING",
+        r.material_product || r.standard_code,
+        r.parameter_name,
+        r.test_method,
+        r.is_accredited
+      );
+      if (existingKeys.has(k) || seenInBatch.has(k)) {
+        dups.push(`${r.parameter_name} (${r.material_product || r.standard_code} — ${r.test_method})`);
+      } else {
+        seenInBatch.add(k);
+        unique.push(r);
+      }
+    }
+    setSkippedDuplicates(dups);
+    return unique;
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setParsingFile(true);
     setMessage(null);
     setPreviewRows([]);
+    setSkippedDuplicates([]);
 
     try {
       const name = file.name.toLowerCase();
@@ -202,7 +245,7 @@ await loadScript(xlsxUrl);
           })
           .filter((x): x is ParsedRow => x !== null);
 
-        setPreviewRows(mapped);
+        setPreviewRows(filterDuplicateRows(mapped));
       } else if (name.endsWith(".pdf")) {
         const pdfBase = atob("aHR0cHM6Ly9jZG5qcy5jbG91ZGZsYXJlLmNvbS9hamF4L2xpYnMvcGRmLmpzLzMuMTEuMTc0");
         await loadScript(`${pdfBase}/pdf.min.js`);
@@ -305,7 +348,7 @@ await loadScript(xlsxUrl);
           return true;
         });
 
-        setPreviewRows(uniqueExtracted);
+        setPreviewRows(filterDuplicateRows(uniqueExtracted));
       } else {
         setMessage({ type: "error", text: "Please upload an .xlsx, .xls, .csv, or .pdf file." });
       }
@@ -359,7 +402,7 @@ await loadScript(xlsxUrl);
         new_value: { imported_count: fullPayload.length },
         reason_for_change: `Uploaded ${fullPayload.length} NABL Scope parameters via Excel/PDF`,
       });
-      setMessage({ type: "success", text: `Imported ${fullPayload.length} parameters into Spec Master!` });
+      setMessage({ type: "success", text: `Imported ${fullPayload.length} new parameters into Spec Master!${skippedDuplicates.length > 0 ? ` (${skippedDuplicates.length} duplicate(s) skipped)` : ""}` });
       setPreviewRows([]);
       setShowUploadModal(false);
       fetchAll();
@@ -551,6 +594,23 @@ await loadScript(xlsxUrl);
           ))}
 
           {parsingFile && <div className="text-xs text-[#0D9488] font-medium">Reading file and extracting parameters...</div>}
+
+          
+          {skippedDuplicates.length > 0 && (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs space-y-1">
+              <div className="font-bold">
+                Skipped {skippedDuplicates.length} Duplicate Parameter(s) (Already exist in Spec Master or repeated in file):
+              </div>
+              <div className="max-h-24 overflow-y-auto text-[11px] text-amber-800 space-y-0.5 pl-2 border-l-2 border-amber-400">
+                {skippedDuplicates.slice(0, 50).map((item, idx) => (
+                  <div key={idx}>• {item}</div>
+                ))}
+                {skippedDuplicates.length > 50 && (
+                  <div className="italic">...and {skippedDuplicates.length - 50} more duplicates</div>
+                )}
+              </div>
+            </div>
+          )}
 
           {previewRows.length > 0 && (
             <div className="space-y-3">
