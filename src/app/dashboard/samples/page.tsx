@@ -202,10 +202,17 @@ export default function SampleInwardingPage() {
 
   const generateUlr = (seqNumber: number) => {
     const rawCert = session?.organization?.nabl_cert_no || "TC9876";
-    const cleanCert = rawCert.replace(/[^A-Za-z0-9]/g, "").toUpperCase().padEnd(7, "0").slice(0, 7);
+    const cleanCert = rawCert.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
     const yr = new Date().getFullYear().toString().slice(-2);
-    const seq = String(seqNumber).padStart(8, "0");
-    return `${cleanCert}${yr}${seq}F`;
+    const suffix = session?.organization?.is_mobile_lab ? "M" : "F";
+    if (session?.organization?.ulr_format === "16-char" || cleanCert.length >= 14) {
+      const cert16 = cleanCert.padEnd(16, "0").slice(0, 16);
+      const seq6 = String(seqNumber).padStart(6, "0");
+      return `${cert16}${yr}${seq6}${suffix}`;
+    }
+    const cert7 = cleanCert.padEnd(7, "0").slice(0, 7);
+    const seq8 = String(seqNumber).padStart(8, "0");
+    return `${cert7}${yr}${seq8}${suffix}`;
   };
 
   const handleRegisterSample = async (e: React.FormEvent) => {
@@ -231,7 +238,21 @@ export default function SampleInwardingPage() {
     const accreditedSpecs = chosenSpecs.filter((s) => s.is_accredited);
     const nonAccreditedSpecs = chosenSpecs.filter((s) => !s.is_accredited);
 
-    const baseSeq = samples.length + 1;
+    const yrPrefix = new Date().getFullYear().toString().slice(-2);
+    const sampleUlr = generateUlr(1);
+    const ulrPrefix = sampleUlr.slice(0, sampleUlr.indexOf(yrPrefix) + 2);
+    const { data: existingUlrs } = await supabase
+      .from("samples")
+      .select("ulr_number")
+      .ilike("ulr_number", `${ulrPrefix}%`);
+    let maxExistingSeq = samples.length;
+    (existingUlrs || []).forEach((row: { ulr_number: string | null }) => {
+      if (!row.ulr_number) return;
+      const digits = row.ulr_number.slice(ulrPrefix.length).replace(/[^0-9]/g, "");
+      const parsedSeq = parseInt(digits, 10);
+      if (!Number.isNaN(parsedSeq) && parsedSeq > maxExistingSeq) maxExistingSeq = parsedSeq;
+    });
+    const baseSeq = maxExistingSeq + 1;
     const createdReports: string[] = [];
 
     const createSubSample = async (
