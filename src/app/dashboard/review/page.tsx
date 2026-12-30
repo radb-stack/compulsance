@@ -134,9 +134,11 @@ export default function TmReviewPage() {
         new_value: { status: "IN_TESTING", quality_category: pushbackCategory, pushback_reason: `[${pushbackCategory}] ${pushbackReason.trim()}`, report_type: sample.is_accredited_report ? "ACCREDITED" : "NON_ACCREDITED" },
         reason_for_change: `TM Pushback to Bench [${pushbackCategory}] for ${sample.ulr_number || sample.blind_sample_code}: ${pushbackReason.trim()}`,
       });
+      const siblings = (sample.batch_no ? batchSiblingMap[sample.batch_no] || [] : []).filter((x) => x.code !== sample.blind_sample_code);
+      const sibNote = siblings.length > 0 ? ` | Sibling ${siblings.map((x) => `${x.code} (${x.accredited ? "Acc" : "Non-Acc"}): ${x.status}`).join(", ")}` : "";
       setMessage({
         type: "success",
-        text: `Sent ${sample.blind_sample_code} (${sample.is_accredited_report ? "Accredited" : "Non-Accredited"}) back to Blind Testing Bench with Nonconforming Work reason.`,
+        text: `Sent ${sample.blind_sample_code} (${sample.is_accredited_report ? "Accredited" : "Non-Accredited"}) back to Blind Testing Bench [${pushbackCategory}].${sibNote}`,
       });
       setPushbackSampleId(null);
       setPushbackReason("");
