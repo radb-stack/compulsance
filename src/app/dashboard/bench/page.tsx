@@ -372,7 +372,7 @@ export default function BlindBenchPage() {
 
   const handleSubmitSampleToTM = (sampleId: string, blindCode: string) => {
     const sampleRows = rows.filter((r) => r.sample_id === sampleId);
-    if (sampleRows.some((r) => r.status !== "COMPLETED")) {
+    if (sampleRows.some((r) => r.status !== "COMPLETED" && !(r.status === "OOS_HOLD" && isInstrumentExpired(r.instrument_id)))) {
       setMessage({
         type: "error",
         text: "All parameters must be COMPLETED (with any OOS CAPA resolved) before submitting to Technical Manager.",
@@ -573,7 +573,9 @@ export default function BlindBenchPage() {
           const sampleInfo = sampleRows[0].samples;
           const completedCount = sampleRows.filter((r) => r.status === "COMPLETED").length;
           const hasRawFiles = Array.isArray(sampleInfo.raw_data_files) && sampleInfo.raw_data_files.length > 0;
-          const allCompleted = completedCount === sampleRows.length && hasRawFiles;
+          const hasCalNcHold = sampleRows.some((r) => r.status === "OOS_HOLD" && isInstrumentExpired(r.instrument_id));
+          const allRecorded = sampleRows.every((r) => r.status === "COMPLETED" || (r.status === "OOS_HOLD" && isInstrumentExpired(r.instrument_id)));
+          const allCompleted = allRecorded && hasRawFiles;
 
           return (
             <div key={sampleId} className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
@@ -616,9 +618,9 @@ export default function BlindBenchPage() {
                     disabled={!allCompleted}
                     title={!allCompleted ? "Complete all parameters AND upload at least 1 Raw Data / Worksheet file before submitting to Technical Manager" : "Submit to Technical Manager"}
                     onClick={() => handleSubmitSampleToTM(sampleId, sampleInfo.blind_sample_code)}
-                    className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium px-4 py-2 rounded-lg"
+                    className={"inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium px-4 py-2 rounded-lg " + (hasCalNcHold ? "bg-amber-600 hover:bg-amber-700" : "bg-slate-900 hover:bg-slate-800")}
                   >
-                  <Send className="w-3.5 h-3.5" /> Submit to Technical Manager
+                  <Send className="w-3.5 h-3.5" /> {hasCalNcHold ? "Escalate NC Hold to TM" : "Submit to Technical Manager"}
                   </button>
                 </div>
               </div>

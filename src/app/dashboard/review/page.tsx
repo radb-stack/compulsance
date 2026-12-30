@@ -73,8 +73,47 @@ export default function TmReviewPage() {
   const [loading, setLoading] = useState(true);
   const [signingId, setSigningId] = useState<string | null>(null);
   const [pushbackSampleId, setPushbackSampleId] = useState<string | null>(null);
+  const [pushbackCategory, setPushbackCategory] = useState<"OOT" | "OOE" | "DEVIATION" | "NC">("NC");
   const [pushbackReason, setPushbackReason] = useState("");
   const [pushingBack, setPushingBack] = useState(false);
+  const [dispSampleId, setDispSampleId] = useState<string | null>(null);
+  const [dispAction, setDispAction] = useState<"SUBCONTRACTED" | "CANCELLED_NC">("SUBCONTRACTED");
+  const [dispNotes, setDispNotes] = useState("");
+  const [dispPin, setDispPin] = useState("");
+
+  const handleConfirmExceptionDisposition = async (sample: ReviewSample) => {
+    if (!orgId || !userId) return;
+    if (dispNotes.trim().length < 5) {
+      return setMessage({ type: "error", text: "ISO 17025 Cl. 7.10 requires detailed disposition notes (e.g. Partner NABL Lab name or client notification details)." });
+    }
+    const { data: prof } = await supabase.from("user_profiles").select("esign_pin_hash").eq("id", userId).single();
+    const validPin = prof?.esign_pin_hash || session?.profile?.esign_pin_hash;
+    if (!validPin || dispPin.trim() !== validPin) {
+      return setMessage({ type: "error", text: "Invalid Technical Manager E-Sign PIN." });
+    }
+    setPushingBack(true);
+    const { error } = await supabase.from("samples").update({ status: dispAction }).eq("id", sample.id);
+    if (error) {
+      setMessage({ type: "error", text: error.message });
+    } else {
+      const label = dispAction === "SUBCONTRACTED" ? "Subcontracted to Partner NABL Lab" : "Closed with Nonconforming Work Exception (Cancelled)";
+      await supabase.from("audit_logs").insert({
+        organization_id: orgId,
+        user_id: userId,
+        table_name: "samples",
+        record_id: sample.id,
+        action: "UPDATE",
+        new_value: { status: dispAction, disposition: label, notes: dispNotes.trim() },
+        reason_for_change: `${label} for ${sample.ulr_number || sample.blind_sample_code}: ${dispNotes.trim()}`,
+      });
+      setMessage({ type: "success", text: `${sample.blind_sample_code} closed as "${label}" and logged in Audit Vault.` });
+      setDispSampleId(null);
+      setDispNotes("");
+      setDispPin("");
+      loadReviewQueue();
+    }
+    setPushingBack(false);
+  };
 
   const handleConfirmPushback = async (sample: ReviewSample) => {
     if (!orgId || !userId) return;
@@ -92,8 +131,8 @@ export default function TmReviewPage() {
         table_name: "samples",
         record_id: sample.id,
         action: "UPDATE",
-        new_value: { status: "IN_TESTING", pushback_reason: pushbackReason.trim(), report_type: sample.is_accredited_report ? "ACCREDITED" : "NON_ACCREDITED" },
-        reason_for_change: `TM Pushback to Bench (ISO 17025 Cl. 7.10) for ${sample.ulr_number || sample.blind_sample_code}: ${pushbackReason.trim()}`,
+        new_value: { status: "IN_TESTING", quality_category: pushbackCategory, pushback_reason: `[${pushbackCategory}] ${pushbackReason.trim()}`, report_type: sample.is_accredited_report ? "ACCREDITED" : "NON_ACCREDITED" },
+        reason_for_change: `TM Pushback to Bench [${pushbackCategory}] for ${sample.ulr_number || sample.blind_sample_code}: ${pushbackReason.trim()}`,
       });
       setMessage({
         type: "success",
@@ -506,6 +545,17 @@ export default function TmReviewPage() {
                       className="inline-flex items-center gap-1.5 border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold px-3 py-2 rounded-lg"
                     >
                       Send Back to Bench
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDispSampleId(dispSampleId === sample.id ? null : sample.id);
+                        setDispNotes("");
+                        setDispPin("");
+                      }}
+                      className="inline-flex items-center gap-1.5 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold px-3 py-2 rounded-lg"
+                    >
+                      Close with Exception / Subcontract
                     </button>
                     <div className="relative">
                       <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
