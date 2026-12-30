@@ -38,6 +38,7 @@ type BenchTestRow = {
     status: string;
     client_id?: string | null;
     assigned_to_user_id?: string | null;
+    raw_data_files?: { name: string; url: string; uploaded_at: string; uploaded_by: string }[] | null;
   };
   spec_masters: {
     parameter_name: string;
@@ -68,6 +69,10 @@ export default function BlindBenchPage() {
   const [queueSearch, setQueueSearch] = useState("");
   const [focusedSampleId, setFocusedSampleId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [uploadingSampleId, setUploadingSampleId] = useState<string | null>(null);
+  const [submitModal, setSubmitModal] = useState<{ sampleId: string; blindCode: string; fileCount: number; testCount: number } | null>(null);
+  const [analystPinInput, setAnalystPinInput] = useState("");
+  const [savedAnalystPin, setSavedAnalystPin] = useState<string | null>(null);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const loadBench = async () => {
@@ -77,7 +82,7 @@ export default function BlindBenchPage() {
       supabase
         .from("test_results")
         .select(
-          "id, sample_id, spec_id, instrument_id, observed_value, is_oos, capa_notes, retest_value, status, samples!inner(id, blind_sample_code, sample_description, is_accredited_report, status, client_id, assigned_to_user_id), spec_masters(parameter_name, unit, min_limit, max_limit, test_method)"
+          "id, sample_id, spec_id, instrument_id, observed_value, is_oos, capa_notes, retest_value, status, samples!inner(id, blind_sample_code, sample_description, is_accredited_report, status, client_id, assigned_to_user_id, raw_data_files), spec_masters(parameter_name, unit, min_limit, max_limit, test_method)"
         )
         .eq("organization_id", orgId)
         .in("samples.status", ["IN_TESTING", "OOS_CAPA"])
@@ -96,6 +101,10 @@ export default function BlindBenchPage() {
     ]);
     if (staffList) setTeamMembers(staffList as any);
     if (myProf?.allowed_client_ids) setAllowedClientIds(myProf.allowed_client_ids);
+    if (userId) {
+      const { data: pinRow } = await supabase.from("user_profiles").select("esign_pin_hash").eq("id", userId).single();
+      if (pinRow?.esign_pin_hash) setSavedAnalystPin(pinRow.esign_pin_hash);
+    }
     setLoading(false);
   };
 
@@ -270,18 +279,102 @@ export default function BlindBenchPage() {
     });
   };
 
-  const handleSubmitSampleToTM = async (sampleId: string, blindCode: string) => {
-    if (!orgId) return;
+  
+  const handleUploadRawData = async (sampleId: string, blindCode: string, e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!fileList.length || !orgId) return;
+    const sampleObj = rows.find((r) => r.sample_id === sampleId)?.samples;
+    if (sampleObj && sampleObj.status !== "IN_TESTING" && sampleObj.status !== "OOS_CAPA") {
+      return setMessage({ type: "error", text: "Sample already submitted for TM Review — raw data files are locked." });
+    }
+    setUploadingSampleId(sampleId);
+    const existingFiles = Array.isArray(sampleObj?.raw_data_files) ? sampleObj!.raw_data_files! : [];
+    const uploaded: { name: string; url: string; uploaded_at: string; uploaded_by: string }[] = [];
+    const actorName = session?.profile?.full_name || "Analyst";
+
+    for (const file of fileList) {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const storagePath = `${orgId}/${sampleId}/${Date.now()}_${safeName}`;
+      const { error: upErr } = await supabase.storage.from("raw-data").upload(storagePath, file, { upsert: true });
+      if (!upErr) {
+        const { data: pub } = supabase.storage.from("raw-data").getPublicUrl(storagePath);
+        uploaded.push({ name: file.name, url: pub.publicUrl, uploaded_at: new Date().toISOString(), uploaded_by: actorName });
+      }
+    }
+
+    if (uploaded.length === 0) {
+      setMessage({ type: "error", text: "Failed to upload raw data file(s). Check storage permissions." });
+      setUploadingSampleId(null);
+      return;
+    }
+
+    const nextFiles = [...existingFiles, ...uploaded];
+    const { error: dbErr } = await supabase.from("samples").update({ raw_data_files: nextFiles }).eq("id", sampleId);
+    if (!dbErr) {
+      setRows((prev) => prev.map((r) => (r.sample_id === sampleId ? { ...r, samples: { ...r.samples, raw_data_files: nextFiles } } : r)));
+      await supabase.from("audit_logs").insert({
+        organization_id: orgId,
+        user_id: userId,
+        table_name: "samples",
+        record_id: sampleId,
+        action: "UPDATE",
+        new_value: { uploaded_raw_files: uploaded.map((u) => u.name), total_files: nextFiles.length },
+        reason_for_change: `Analyst uploaded ${uploaded.length} raw data file(s) for ${blindCode}: ${uploaded.map((u) => u.name).join(", ")}`,
+      });
+      setMessage({ type: "success", text: `Uploaded ${uploaded.length} raw data file(s) for ${blindCode}.` });
+    }
+    setUploadingSampleId(null);
+  };
+
+  const handleRemoveRawData = async (sampleId: string, blindCode: string, idx: number) => {
+    const sampleObj = rows.find((r) => r.sample_id === sampleId)?.samples;
+    if (!sampleObj || (sampleObj.status !== "IN_TESTING" && sampleObj.status !== "OOS_CAPA")) {
+      return setMessage({ type: "error", text: "Cannot remove raw data after sample is submitted to Technical Manager." });
+    }
+    const existingFiles = Array.isArray(sampleObj.raw_data_files) ? sampleObj.raw_data_files : [];
+    const removed = existingFiles[idx];
+    const nextFiles = existingFiles.filter((_, i) => i !== idx);
+    const { error } = await supabase.from("samples").update({ raw_data_files: nextFiles }).eq("id", sampleId);
+    if (!error && orgId) {
+      setRows((prev) => prev.map((r) => (r.sample_id === sampleId ? { ...r, samples: { ...r.samples, raw_data_files: nextFiles } } : r)));
+      await supabase.from("audit_logs").insert({
+        organization_id: orgId,
+        user_id: userId,
+        table_name: "samples",
+        record_id: sampleId,
+        action: "UPDATE",
+        new_value: { removed_raw_file: removed?.name, remaining_files: nextFiles.length },
+        reason_for_change: `Analyst removed raw data file "${removed?.name}" before TM submission on ${blindCode}`,
+      });
+      setMessage({ type: "success", text: `Removed "${removed?.name}" from ${blindCode}.` });
+    }
+  };
+
+  const handleSubmitSampleToTM = (sampleId: string, blindCode: string) => {
     const sampleRows = rows.filter((r) => r.sample_id === sampleId);
-    const hasUnfinished = sampleRows.some((r) => r.status !== "COMPLETED");
-    if (hasUnfinished) {
+    if (sampleRows.some((r) => r.status !== "COMPLETED")) {
       setMessage({
         type: "error",
         text: "All parameters must be COMPLETED (with any OOS CAPA resolved) before submitting to Technical Manager.",
       });
       return;
     }
+    const fileCount = Array.isArray(sampleRows[0]?.samples?.raw_data_files) ? sampleRows[0].samples.raw_data_files!.length : 0;
+    setAnalystPinInput("");
+    setSubmitModal({ sampleId, blindCode, fileCount, testCount: sampleRows.length });
+  };
 
+  const handleConfirmSubmitWithPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orgId || !submitModal) return;
+    if (!savedAnalystPin) {
+      return setMessage({ type: "error", text: "No PIN set for your account. Ask Admin to set your 4–6 digit PIN in Org Profile." });
+    }
+    if (analystPinInput.trim() !== savedAnalystPin) {
+      return setMessage({ type: "error", text: "Invalid Analyst PIN. Submission to Technical Manager blocked." });
+    }
+    const { sampleId, blindCode, fileCount, testCount } = submitModal;
     await supabase.from("samples").update({ status: "UNDER_REVIEW" }).eq("id", sampleId);
     await supabase.from("audit_logs").insert({
       organization_id: orgId,
@@ -289,11 +382,12 @@ export default function BlindBenchPage() {
       table_name: "samples",
       record_id: sampleId,
       action: "UPDATE",
-      new_value: { status: "UNDER_REVIEW" },
-      reason_for_change: `Analyst submitted ${blindCode} for Technical Manager Review`,
+      new_value: { status: "UNDER_REVIEW", pin_verified: true, raw_data_attachments: fileCount, completed_tests: testCount },
+      reason_for_change: `Analyst verified PIN & submitted ${blindCode} (${testCount} tests, ${fileCount} raw data files) for Technical Manager Review`,
     });
-
-    setMessage({ type: "success", text: `${blindCode} locked on bench and sent to Technical Manager Review!` });
+    setSubmitModal(null);
+    setAnalystPinInput("");
+    setMessage({ type: "success", text: `${blindCode} verified with PIN, locked on bench, and sent to Technical Manager Review!` });
     loadBench();
   };
 
@@ -363,6 +457,38 @@ export default function BlindBenchPage() {
           {message.type === "success" ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
           {message.text}
         </div>
+      )}
+
+      
+      {submitModal && React.createElement("div", { className: "fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4" },
+        React.createElement("form", { onSubmit: handleConfirmSubmitWithPin, className: "bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4" },
+          React.createElement("div", { className: "text-base font-bold text-slate-900 flex items-center gap-2" },
+            React.createElement(Send, { className: "w-5 h-5 text-[#0D9488]" }),
+            "Confirm Submission to Technical Manager"
+          ),
+          React.createElement("div", { className: "p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1" },
+            React.createElement("div", null, "Blind Sample ID: ", React.createElement("strong", { className: "font-mono text-[#0D9488]" }, submitModal.blindCode)),
+            React.createElement("div", null, "Completed Parameters: ", React.createElement("strong", null, submitModal.testCount)),
+            React.createElement("div", null, "Attached Raw Data Files: ", React.createElement("strong", null, submitModal.fileCount + " file(s) (will lock permanently upon submit)"))
+          ),
+          React.createElement("div", null,
+            React.createElement("label", { className: "block text-xs font-semibold text-slate-700 mb-1" }, "Enter Your 4–6 Digit Analyst PIN *"),
+            React.createElement("input", {
+              type: "password",
+              maxLength: 6,
+              required: true,
+              autoFocus: true,
+              placeholder: "••••",
+              value: analystPinInput,
+              onChange: (e: React.ChangeEvent<HTMLInputElement>) => setAnalystPinInput(e.target.value),
+              className: "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tracking-widest"
+            })
+          ),
+          React.createElement("div", { className: "flex justify-end gap-2 pt-1" },
+            React.createElement("button", { type: "button", onClick: () => setSubmitModal(null), className: "px-3.5 py-2 text-xs rounded-lg border border-slate-300 text-slate-700" }, "Cancel"),
+            React.createElement("button", { type: "submit", className: "px-4 py-2 text-xs font-semibold rounded-lg bg-[#0D9488] hover:bg-[#0f766e] text-white" }, "Verify PIN & Submit to TM")
+          )
+        )
       )}
 
       {!loading && allQueueSampleIds.length > 0 && React.createElement("div", { className: "bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3" },
@@ -469,6 +595,40 @@ export default function BlindBenchPage() {
                   </button>
                 </div>
               </div>
+
+              
+              {(() => {
+                const files = Array.isArray(sampleInfo.raw_data_files) ? sampleInfo.raw_data_files : [];
+                const canEditFiles = sampleInfo.status === "IN_TESTING" || sampleInfo.status === "OOS_CAPA";
+                return React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3.5 py-2.5 rounded-lg border border-slate-200 text-xs" },
+                  React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
+                    React.createElement("span", { className: "font-semibold text-slate-700" }, "Raw Data / Worksheets (" + files.length + "):"),
+                    files.length === 0
+                      ? React.createElement("span", { className: "text-slate-400" }, "No raw data files attached yet")
+                      : files.map((f, idx) =>
+                          React.createElement("span", { key: idx, className: "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-slate-300 text-slate-800" },
+                            React.createElement("a", { href: f.url, target: "_blank", rel: "noreferrer", className: "text-[#0D9488] hover:underline font-medium max-w-[180px] truncate" }, f.name),
+                            canEditFiles && React.createElement("button", {
+                              type: "button",
+                              onClick: () => handleRemoveRawData(sampleId, sampleInfo.blind_sample_code, idx),
+                              title: "Remove file (allowed before TM submission)",
+                              className: "text-slate-400 hover:text-red-600 font-bold"
+                            }, "×")
+                          )
+                        )
+                  ),
+                  canEditFiles && React.createElement("label", { className: "inline-flex items-center gap-1.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 font-semibold px-3 py-1.5 rounded-lg cursor-pointer" },
+                    uploadingSampleId === sampleId ? "Uploading..." : "+ Upload Raw Data (Multi-File)",
+                    React.createElement("input", {
+                      type: "file",
+                      multiple: true,
+                      accept: ".pdf,.png,.jpg,.jpeg,.xlsx,.xls,.csv",
+                      onChange: (e: React.ChangeEvent<HTMLInputElement>) => handleUploadRawData(sampleId, sampleInfo.blind_sample_code, e),
+                      className: "hidden"
+                    })
+                  )
+                );
+              })()}
 
               <div className="space-y-3">
                 {sampleRows.map((row) => {

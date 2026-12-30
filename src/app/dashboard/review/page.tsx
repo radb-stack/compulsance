@@ -24,6 +24,7 @@ type ReviewSample = {
   report_hash: string | null;
   approved_at: string | null;
   created_at?: string;
+  raw_data_files?: { name: string; url: string; uploaded_at: string; uploaded_by: string }[] | null;
   test_results: {
     id: string;
     analyst_id?: string | null;
@@ -80,7 +81,7 @@ export default function TmReviewPage() {
     const { data } = await supabase
       .from("samples")
       .select(
-        "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, test_results(id, analyst_id, observed_value, retest_value, is_oos, capa_notes, spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
+        "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, raw_data_files, test_results(id, analyst_id, observed_value, retest_value, is_oos, capa_notes, spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
       )
       .eq("organization_id", orgId)
       .in("status", ["UNDER_REVIEW", "LOCKED"])
