@@ -590,7 +590,85 @@ export default function TmReviewPage() {
                 )}
               </div>
 
-                            {Array.isArray(sample.raw_data_files) && sample.raw_data_files.length > 0 ? (
+                                          {dispSampleId === sample.id && !isLocked && React.createElement("div", { className: "p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5" },
+                React.createElement("div", { className: "text-xs font-bold text-amber-950" },
+                  "ISO/IEC 17025 Cl. 7.10 Exception Disposition — " + sample.blind_sample_code + " (No ULR COA will be issued)"
+                ),
+                React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
+                  React.createElement("select", {
+                    value: dispAction,
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setDispAction(e.target.value as "SUBCONTRACTED" | "CANCELLED_NC"),
+                    className: "rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                  },
+                    React.createElement("option", { value: "SUBCONTRACTED" }, "Outsource / Subcontract to Partner NABL Lab"),
+                    React.createElement("option", { value: "CANCELLED_NC" }, "Close Batch with Exception (Cancel & Notify Client)")
+                  ),
+                  React.createElement("input", {
+                    type: "text",
+                    placeholder: "Enter Partner NABL Lab Cert # or Client Notification / Root Cause notes...",
+                    value: dispNotes,
+                    onChange: (e: React.ChangeEvent<HTMLInputElement>) => setDispNotes(e.target.value),
+                    className: "flex-1 min-w-[240px] rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs"
+                  }),
+                  React.createElement("input", {
+                    type: "password",
+                    maxLength: 6,
+                    placeholder: "TM PIN *",
+                    value: dispPin,
+                    onChange: (e: React.ChangeEvent<HTMLInputElement>) => setDispPin(e.target.value),
+                    className: "w-28 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                  }),
+                  React.createElement("button", {
+                    type: "button",
+                    disabled: pushingBack,
+                    onClick: () => handleConfirmExceptionDisposition(sample),
+                    className: "px-3.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold"
+                  }, pushingBack ? "Closing..." : "Confirm & Close"),
+                  React.createElement("button", {
+                    type: "button",
+                    onClick: () => setDispSampleId(null),
+                    className: "px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700"
+                  }, "Cancel")
+                )
+              )}
+
+              {pushbackSampleId === sample.id && !isLocked && React.createElement("div", { className: "p-3.5 rounded-xl bg-red-50 border border-red-300 space-y-2.5" },
+                React.createElement("div", { className: "text-xs font-bold text-red-900" },
+                  "Quality Pushback to Bench (ISO 17025 Cl. 7.10) — " + (sample.is_accredited_report ? "Accredited Report" : "Non-Accredited Report") + " (" + sample.blind_sample_code + ")"
+                ),
+                React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
+                  React.createElement("select", {
+                    value: pushbackCategory,
+                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setPushbackCategory(e.target.value as "OOT" | "OOE" | "DEVIATION" | "NC"),
+                    className: "rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-xs font-bold text-red-900"
+                  },
+                    React.createElement("option", { value: "NC" }, "Non-Conformance (NC)"),
+                    React.createElement("option", { value: "OOT" }, "Out-of-Trend (OOT)"),
+                    React.createElement("option", { value: "OOE" }, "Out-of-Expectation (OOE)"),
+                    React.createElement("option", { value: "DEVIATION" }, "Method / SOP Deviation")
+                  ),
+                  React.createElement("input", {
+                    type: "text",
+                    placeholder: "Enter mandatory reason for Analyst correction (e.g. Dilution factor mismatch on raw worksheet)...",
+                    value: pushbackReason,
+                    onChange: (e: React.ChangeEvent<HTMLInputElement>) => setPushbackReason(e.target.value),
+                    className: "flex-1 min-w-[240px] rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs"
+                  }),
+                  React.createElement("button", {
+                    type: "button",
+                    disabled: pushingBack,
+                    onClick: () => handleConfirmPushback(sample),
+                    className: "px-3.5 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-semibold"
+                  }, pushingBack ? "Sending Back..." : "Confirm Pushback to Bench"),
+                  React.createElement("button", {
+                    type: "button",
+                    onClick: () => setPushbackSampleId(null),
+                    className: "px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700"
+                  }, "Cancel")
+                )
+              )}
+
+              {Array.isArray(sample.raw_data_files) && sample.raw_data_files.length > 0 ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-teal-50/70 border border-teal-200 rounded-lg px-3.5 py-2.5 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-slate-800">
