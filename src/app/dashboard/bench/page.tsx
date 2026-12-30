@@ -686,7 +686,7 @@ export default function BlindBenchPage() {
                           {instruments.length > 0
                             ? React.createElement("select", {
                                 value: row.instrument_id || "",
-                                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setRows(rows.map((r) => (r.id === row.id ? { ...r, instrument_id: e.target.value } : r))),
+                                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setRows(rows.map((r) => (r.id === row.id ? { ...r, instrument_id: e.target.value, status: r.status === "OOS_HOLD" ? "PENDING" : r.status } : r))),
                                 className: "w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                               },
                                 React.createElement("option", { value: "" }, "-- Select Equipment --"),
