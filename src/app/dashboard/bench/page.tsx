@@ -150,10 +150,7 @@ export default function BlindBenchPage() {
       setMessage({ type: "error", text: "Select a calibrated instrument before recording result." });
       return;
     }
-    if (isInstrumentExpired(row.instrument_id)) {
-      setMessage({ type: "error", text: "BLOCKED: Selected instrument calibration is expired!" });
-      return;
-    }
+    const instExpired = isInstrumentExpired(row.instrument_id);
     if (row.observed_value === null || Number.isNaN(row.observed_value)) {
       setMessage({ type: "error", text: "Enter a valid numeric test reading." });
       return;
@@ -172,7 +169,8 @@ export default function BlindBenchPage() {
       row.retest_value !== null &&
       !Number.isNaN(row.retest_value);
 
-    const nextResultStatus = oosTriggered && !capaResolved ? "OOS_HOLD" : "COMPLETED";
+    const hasNonConformance = oosTriggered || instExpired;
+    const nextResultStatus = instExpired ? "OOS_HOLD" : (oosTriggered && !capaResolved ? "OOS_HOLD" : "COMPLETED");
 
     const { error } = await supabase
       .from("test_results")
@@ -180,7 +178,7 @@ export default function BlindBenchPage() {
         instrument_id: row.instrument_id,
         analyst_id: userId,
         observed_value: row.observed_value,
-        is_oos: oosTriggered,
+        is_oos: hasNonConformance,
         capa_notes: row.capa_notes || null,
         retest_value: row.retest_value,
         status: nextResultStatus,
@@ -208,19 +206,22 @@ export default function BlindBenchPage() {
         retest_value: row.retest_value,
         status: nextResultStatus,
       },
-      reason_for_change: oosTriggered
+      reason_for_change: instExpired
+        ? `Out-of-Calibration Instrument recorded (${row.observed_value}) — ISO 17025 Cl. 6.4.5 NC Hold triggered`
+        : oosTriggered
         ? `OOS Reading recorded (${row.observed_value}) — CAPA Loop triggered`
         : `Bench test reading recorded (${row.observed_value})`,
     });
 
     setMessage({
       type: oosTriggered && !capaResolved ? "error" : "success",
-      text:
-        oosTriggered && !capaResolved
+      text: instExpired
+          ? `RECORDED AS NONCONFORMING WORK (ISO 17025 Cl. 6.4.5): Reading ${row.observed_value} saved honestly under expired instrument. Submit is locked — switch to a calibrated instrument to retest or escalate to QA/TM.`
+          : oosTriggered && !capaResolved
           ? `OOS ALERT: Reading ${row.observed_value} breaches spec limits! Complete CAPA & Retest below to unlock.`
           : `Saved ${row.spec_masters.parameter_name} for ${row.samples.blind_sample_code}.`,
     });
-    setRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, is_oos: oosTriggered, status: nextResultStatus } : r)));
+    setRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, is_oos: hasNonConformance, status: nextResultStatus } : r)));
   };
 
   const handleSaveAllEntered = async (sampleId: string, blindCode: string) => {
@@ -250,9 +251,10 @@ export default function BlindBenchPage() {
 
     for (const r of filledRows) {
       const oosTriggered = checkOutOfSpec(r.observed_value, r.spec_masters.min_limit, r.spec_masters.max_limit);
+      const instExp = isInstrumentExpired(r.instrument_id);
       const capaResolved =
         oosTriggered && r.capa_notes && r.capa_notes.trim().length > 3 && r.retest_value !== null && !Number.isNaN(r.retest_value);
-      const nextStatus = oosTriggered && !capaResolved ? "OOS_HOLD" : "COMPLETED";
+      const nextStatus = instExp ? "OOS_HOLD" : (oosTriggered && !capaResolved ? "OOS_HOLD" : "COMPLETED");
       if (nextStatus === "OOS_HOLD") hasOosHold = true;
 
       const { error } = await supabase
@@ -261,7 +263,7 @@ export default function BlindBenchPage() {
           instrument_id: r.instrument_id,
           analyst_id: userId,
           observed_value: r.observed_value,
-          is_oos: oosTriggered,
+          is_oos: oosTriggered || instExp,
           capa_notes: r.capa_notes || null,
           retest_value: r.retest_value,
           status: nextStatus,
@@ -270,7 +272,7 @@ export default function BlindBenchPage() {
 
       if (!error) {
         savedCount++;
-        statusMap[r.id] = { is_oos: oosTriggered, status: nextStatus };
+        statusMap[r.id] = { is_oos: oosTriggered || instExp, status: nextStatus };
         await supabase.from("audit_logs").insert({
           organization_id: orgId,
           user_id: userId,

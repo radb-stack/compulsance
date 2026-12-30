@@ -32,6 +32,12 @@ type ReviewSample = {
     retest_value: number | null;
     is_oos: boolean;
     capa_notes: string | null;
+    instruments?: {
+      instrument_code: string;
+      name: string;
+      calibration_due_date: string;
+      status: string;
+    } | null;
     spec_masters: {
       parameter_name: string;
       unit: string;
@@ -118,7 +124,7 @@ export default function TmReviewPage() {
     const { data } = await supabase
       .from("samples")
       .select(
-        "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, raw_data_files, test_results(id, analyst_id, observed_value, retest_value, is_oos, capa_notes, spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
+        "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, raw_data_files, test_results(id, analyst_id, observed_value, retest_value, is_oos, capa_notes, instruments(instrument_code, name, calibration_due_date, status), spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
       )
       .eq("organization_id", orgId)
       .in("status", showSigned ? ["UNDER_REVIEW", "LOCKED"] : ["UNDER_REVIEW"])
@@ -179,6 +185,20 @@ export default function TmReviewPage() {
   const handleEsignApprove = async (sample: ReviewSample) => {
     if (!orgId || !userId) return;
     setMessage(null);
+
+    const hasExpiredInst = sample.test_results.some(
+      (tr) =>
+        tr.instruments &&
+        (new Date(tr.instruments.calibration_due_date) < new Date() || tr.instruments.status === "OUT_OF_CALIBRATION")
+    );
+    if (hasExpiredInst) {
+      setMessage({
+        type: "error",
+        text: "ISO 17025 Cl. 6.4.5 BLOCKED: One or more tests used an EXPIRED instrument. Click 'Send Back to Bench' to retest on a calibrated instrument.",
+      });
+      return;
+    }
+
 
     if (userRole !== "TECHNICAL_MANAGER" && userRole !== "QA_HEAD") {
       setMessage({
