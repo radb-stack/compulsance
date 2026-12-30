@@ -121,6 +121,9 @@ export default function TmReviewPage() {
       return setMessage({ type: "error", text: "ISO 17025 Cl. 7.10 requires a clear Pushback / Nonconforming Work reason (min 5 characters)." });
     }
     setPushingBack(true);
+    if (sample.batch_no) {
+      setRecentPushbackBatchNos((prev) => Array.from(new Set([...prev, sample.batch_no as string])));
+    }
     const { error } = await supabase.from("samples").update({ status: "IN_TESTING" }).eq("id", sample.id);
     if (error) {
       setMessage({ type: "error", text: error.message });
@@ -149,6 +152,7 @@ export default function TmReviewPage() {
   const [orgStaffCount, setOrgStaffCount] = useState<number>(1);
   const [submitterMap, setSubmitterMap] = useState<Record<string, { name: string; at: string }>>({});
   const [batchSiblingMap, setBatchSiblingMap] = useState<Record<string, { code: string; status: string; accredited: boolean }[]>>({});
+  const [recentPushbackBatchNos, setRecentPushbackBatchNos] = useState<string[]>([]);
   const [showSigned, setShowSigned] = useState(false);
   const [clientFilter, setClientFilter] = useState("");
   const [batchSearch, setBatchSearch] = useState("");
@@ -374,7 +378,10 @@ export default function TmReviewPage() {
     });
   };
 
-  const activeBatchNos = new Set(samples.filter((s) => s.status === "UNDER_REVIEW" && s.batch_no).map((s) => s.batch_no as string));
+  const activeBatchNos = new Set([
+    ...samples.filter((s) => s.status === "UNDER_REVIEW" && s.batch_no).map((s) => s.batch_no as string),
+    ...recentPushbackBatchNos,
+  ]);
   const filteredSamples = samples.filter((s) => {
     const isTwinOfActiveBatch = Boolean(s.batch_no && activeBatchNos.has(s.batch_no));
     if (showSigned) {
