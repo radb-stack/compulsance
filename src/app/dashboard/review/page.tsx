@@ -146,6 +146,7 @@ export default function TmReviewPage() {
   };
   const [orgStaffCount, setOrgStaffCount] = useState<number>(1);
   const [submitterMap, setSubmitterMap] = useState<Record<string, { name: string; at: string }>>({});
+  const [batchSiblingMap, setBatchSiblingMap] = useState<Record<string, { code: string; status: string; accredited: boolean }[]>>({});
   const [showSigned, setShowSigned] = useState(false);
   const [clientFilter, setClientFilter] = useState("");
   const [batchSearch, setBatchSearch] = useState("");
@@ -170,6 +171,25 @@ export default function TmReviewPage() {
       .order("created_at", { ascending: false });
 
     if (data) setSamples(data as unknown as ReviewSample[]);
+
+    const batchNos = Array.from(new Set((data || []).map((x: any) => x.batch_no).filter(Boolean)));
+    if (batchNos.length > 0) {
+      const { data: allBatchRows } = await supabase
+        .from("samples")
+        .select("batch_no, blind_sample_code, status, is_accredited_report")
+        .eq("organization_id", orgId)
+        .in("batch_no", batchNos);
+      const bMap: Record<string, { code: string; status: string; accredited: boolean }[]> = {};
+      (allBatchRows || []).forEach((br: any) => {
+        if (!br.batch_no) return;
+        if (!bMap[br.batch_no]) bMap[br.batch_no] = [];
+        bMap[br.batch_no].push({ code: br.blind_sample_code, status: br.status, accredited: br.is_accredited_report });
+      });
+      setBatchSiblingMap(bMap);
+    } else {
+      setBatchSiblingMap({});
+    }
+
 
     const [{ data: staffRows }, { data: subLogs }] = await Promise.all([
       supabase.from("user_profiles").select("id, emp_id, full_name").eq("organization_id", orgId),
@@ -477,9 +497,22 @@ export default function TmReviewPage() {
                 <span>{batchSamples[0].client_name}</span>
                 <span className="text-slate-500 font-normal">({batchSamples[0].sample_description})</span>
               </div>
-              <span className="text-[11px] font-semibold text-[#0D9488] bg-teal-50 border border-teal-200 px-2.5 py-0.5 rounded-full">
-                {batchSamples.length} Linked Report{batchSamples.length > 1 ? "s" : ""}
-              </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                {batchSamples[0].batch_no && (batchSiblingMap[batchSamples[0].batch_no] || []).map((sib) => (
+                  <span
+                    key={sib.code}
+                    className={"text-[10px] font-mono px-2 py-0.5 rounded-full border " + (
+                      sib.status === "LOCKED"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : sib.status === "UNDER_REVIEW"
+                        ? "bg-teal-50 text-[#0D9488] border-teal-200"
+                        : "bg-amber-50 text-amber-800 border-amber-200"
+                    )}
+                  >
+                    {sib.code} ({sib.accredited ? "Acc" : "Non-Acc"}): {sib.status}
+                  </span>
+                ))}
+              </div>
             </div>
             {batchSamples.map((sample) => {
           const archived6Mo = isOlderThan6Months(sample.approved_at || sample.created_at);
