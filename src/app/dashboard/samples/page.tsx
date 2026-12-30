@@ -60,6 +60,60 @@ export default function SampleInwardingPage() {
   const [methodFilter, setMethodFilter] = useState("ALL");
   const [paramFilter, setParamFilter] = useState("ALL");
   const [specSearch, setSpecSearch] = useState("");
+  type SavedPreset = { id: string; name: string; disc: string; mat: string; param: string; method: string; search: string; specIds: string[] };
+  const [savedPresets, setSavedPresets] = useState<SavedPreset[]>([]);
+  const [activePresetId, setActivePresetId] = useState("");
+
+  useEffect(() => {
+    if (!orgId || typeof window === "undefined") return;
+    try {
+      const raw = localStorage.getItem("compulsance_inward_presets_" + orgId);
+      if (raw) setSavedPresets(JSON.parse(raw));
+    } catch {}
+  }, [orgId]);
+
+  const handleSavePreset = () => {
+    const label = window.prompt("Enter a name for this Test Panel / Filter Preset (e.g. IS 10500 Drinking Water Panel):");
+    if (!label || !label.trim() || !orgId) return;
+    const nextItem: SavedPreset = {
+      id: String(Date.now()),
+      name: label.trim(),
+      disc: discFilter,
+      mat: matFilter,
+      param: paramFilter,
+      method: methodFilter,
+      search: specSearch,
+      specIds: selectedSpecIds,
+    };
+    const updated = [...savedPresets, nextItem];
+    setSavedPresets(updated);
+    setActivePresetId(nextItem.id);
+    localStorage.setItem("compulsance_inward_presets_" + orgId, JSON.stringify(updated));
+    setMessage({ type: "success", text: `Saved preset "${nextItem.name}" (${nextItem.specIds.length} tests selected).` });
+  };
+
+  const handleApplyPreset = (presetId: string) => {
+    setActivePresetId(presetId);
+    if (!presetId) return;
+    const p = savedPresets.find((x) => x.id === presetId);
+    if (!p) return;
+    setDiscFilter(p.disc);
+    setMatFilter(p.mat);
+    setParamFilter(p.param);
+    setMethodFilter(p.method);
+    setSpecSearch(p.search);
+    if (p.specIds && p.specIds.length > 0) {
+      setSelectedSpecIds(p.specIds.filter((id) => specs.some((s) => s.id === id)));
+    }
+  };
+
+  const handleDeletePreset = () => {
+    if (!activePresetId || !orgId) return;
+    const updated = savedPresets.filter((x) => x.id !== activePresetId);
+    setSavedPresets(updated);
+    setActivePresetId("");
+    localStorage.setItem("compulsance_inward_presets_" + orgId, JSON.stringify(updated));
+  };
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -395,6 +449,29 @@ export default function SampleInwardingPage() {
             Select Test Parameters ({selectedSpecIds.length} selected • Showing {Math.min(visibleSpecs.length, 60)} of {visibleSpecs.length} matching)
           </label>
           {React.createElement("div", { className: "space-y-2 pb-1" },
+            React.createElement("div", { className: "flex flex-wrap items-center gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200" },
+              React.createElement("span", { className: "text-[11px] font-semibold text-slate-600" }, "Saved Panels:"),
+              React.createElement("select", {
+                value: activePresetId,
+                onChange: (e: React.ChangeEvent<HTMLSelectElement>) => handleApplyPreset(e.target.value),
+                className: "rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 min-w-[210px]"
+              },
+                React.createElement("option", { value: "" }, savedPresets.length === 0 ? "No saved panels yet..." : "Select a Saved Test Panel (" + savedPresets.length + ")..."),
+                savedPresets.map((p) => React.createElement("option", { key: p.id, value: p.id }, p.name + (p.specIds.length > 0 ? " (" + p.specIds.length + " tests)" : " (Filter)")))
+              ),
+              (discFilter !== "ALL" || matFilter !== "ALL" || paramFilter !== "ALL" || methodFilter !== "ALL" || specSearch || selectedSpecIds.length > 0) &&
+                React.createElement("button", {
+                  type: "button",
+                  onClick: handleSavePreset,
+                  className: "px-2.5 py-1 rounded-lg bg-[#0D9488] hover:bg-[#0f766e] text-white text-xs font-semibold"
+                }, "+ Save Current as Panel"),
+              activePresetId &&
+                React.createElement("button", {
+                  type: "button",
+                  onClick: handleDeletePreset,
+                  className: "px-2 py-1 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs"
+                }, "Delete")
+            ),
             React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
               React.createElement("input", {
                 type: "text",
@@ -406,7 +483,7 @@ export default function SampleInwardingPage() {
               (discFilter !== "ALL" || matFilter !== "ALL" || paramFilter !== "ALL" || methodFilter !== "ALL" || specSearch) &&
                 React.createElement("button", {
                   type: "button",
-                  onClick: () => { setDiscFilter("ALL"); setMatFilter("ALL"); setParamFilter("ALL"); setMethodFilter("ALL"); setSpecSearch(""); },
+                  onClick: () => { setDiscFilter("ALL"); setMatFilter("ALL"); setParamFilter("ALL"); setMethodFilter("ALL"); setSpecSearch(""); setActivePresetId(""); },
                   className: "px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700"
                 }, "Reset Filters")
             ),
