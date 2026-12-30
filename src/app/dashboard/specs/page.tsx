@@ -360,19 +360,57 @@ await loadScript(xlsxUrl);
   const handleConfirmImport = async () => {
     if (!orgId || previewRows.length === 0) return;
     setSaving(true);
-    const payload = previewRows.map((r) => ({
-      organization_id: orgId,
-      standard_code: r.standard_code,
-      parameter_name: r.parameter_name,
-      unit: r.unit,
-      min_limit: r.min_limit,
-      max_limit: r.max_limit,
-      measurement_uncertainty: "± 5%",
-      test_method: r.test_method,
-      is_accredited: r.is_accredited,
-    }));
 
-    const fullPayload = previewRows.map((r) => ({
+    const [{ data: db1 }, { data: db2 }] = await Promise.all([
+      supabase.from("spec_masters").select("discipline_group, material_product, standard_code, parameter_name, test_method, is_accredited").eq("organization_id", orgId).range(0, 999),
+      supabase.from("spec_masters").select("discipline_group, material_product, standard_code, parameter_name, test_method, is_accredited").eq("organization_id", orgId).range(1000, 2999),
+    ]);
+    const liveExisting = [...(db1 || []), ...(db2 || [])];
+    const liveKeys = new Set(
+      liveExisting.map((sp: any) =>
+        makeSpecKey(
+          sp.discipline_group || "GENERAL TESTING",
+          sp.material_product || sp.standard_code,
+          sp.parameter_name,
+          sp.test_method,
+          Boolean(sp.is_accredited)
+        )
+      )
+    );
+
+    const seenInImport = new Set<string>();
+    const uniqueRows: ParsedRow[] = [];
+    const confirmDups: string[] = [...skippedDuplicates];
+
+    for (const r of previewRows) {
+      const k = makeSpecKey(
+        r.discipline_group || "GENERAL TESTING",
+        r.material_product || r.standard_code,
+        r.parameter_name,
+        r.test_method,
+        r.is_accredited
+      );
+      if (liveKeys.has(k) || seenInImport.has(k)) {
+        confirmDups.push(`${r.parameter_name} (${r.material_product || r.standard_code} — ${r.test_method})`);
+      } else {
+        seenInImport.add(k);
+        uniqueRows.push(r);
+      }
+    }
+
+    setSkippedDuplicates(confirmDups);
+
+    if (uniqueRows.length === 0) {
+      setMessage({
+        type: "error",
+        text: `All ${confirmDups.length} parameter(s) in this file already exist in Spec Master — 0 new rows imported.`,
+      });
+      setPreviewRows([]);
+      setSaving(false);
+      return;
+    }
+
+    const fullPayload = uniqueRows.map((r) => ({
       organization_id: orgId,
       discipline_group: r.discipline_group || "GENERAL TESTING",
       material_product: r.material_product || r.standard_code,
@@ -385,11 +423,13 @@ await loadScript(xlsxUrl);
       test_method: r.test_method,
       is_accredited: r.is_accredited,
     }));
+
     let error = null;
     for (let i = 0; i < fullPayload.length; i += 400) {
       const res = await supabase.from("spec_masters").insert(fullPayload.slice(i, i + 400));
       if (res.error) { error = res.error; break; }
     }
+
     if (error) {
       setMessage({ type: "error", text: error.message });
     } else {
@@ -399,12 +439,15 @@ await loadScript(xlsxUrl);
         table_name: "spec_masters",
         record_id: orgId,
         action: "INSERT",
-        new_value: { imported_count: fullPayload.length },
-        reason_for_change: `Uploaded ${fullPayload.length} NABL Scope parameters via Excel/PDF`,
+        new_value: { imported_count: fullPayload.length, skipped_duplicates: confirmDups.length },
+        reason_for_change: `Uploaded ${fullPayload.length} unique parameters (${confirmDups.length} duplicates skipped)`,
       });
-      setMessage({ type: "success", text: `Imported ${fullPayload.length} new parameters into Spec Master!${skippedDuplicates.length > 0 ? ` (${skippedDuplicates.length} duplicate(s) skipped)` : ""}` });
+      setMessage({
+        type: "success",
+        text: `Imported ${fullPayload.length} new parameter(s) into Spec Master!${confirmDups.length > 0 ? ` (${confirmDups.length} duplicate(s) skipped)` : ""}`,
+      });
       setPreviewRows([]);
-      setShowUploadModal(false);
+      if (confirmDups.length === 0) setShowUploadModal(false);
       fetchAll();
     }
     setSaving(false);
