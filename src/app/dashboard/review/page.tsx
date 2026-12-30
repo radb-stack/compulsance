@@ -485,7 +485,7 @@ export default function TmReviewPage() {
           ),
           React.createElement("div", null,
             React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "Batch / ULR / Blind ID"),
-            React.createElement("input", { type: "text", placeholder: "e.g. M-7344, BLD-26...", value: batchSearch, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setBatchSearch(e.target.value); setPage(1); }, className: "rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-44" })
+            React.createElement("input", { type: "search", name: "tm_batch_filter_norefill", autoComplete: "off", placeholder: "e.g. M-7344, BLD-26...", value: batchSearch, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setBatchSearch(e.target.value); setPage(1); }, className: "rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-44" })
           ),
           React.createElement("div", null,
             React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "Report Type"),
@@ -622,6 +622,8 @@ export default function TmReviewPage() {
                       <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
                       <input
                         type="password"
+                        name="tm_esign_pin_field"
+                        autoComplete="new-password"
                         maxLength={6}
                         placeholder="E-Sign PIN"
                         value={pins[sample.id] || ""}
@@ -639,13 +641,22 @@ export default function TmReviewPage() {
                       {signingId === sample.id ? "Signing..." : "E-Sign & Lock"}
                     </button>
                   </div>
-                ) : (
+                ) : isLocked ? (
                   <div className="text-right">
                     <div className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
                       <Lock className="w-3.5 h-3.5" /> Immutable Record
                     </div>
                     <div className="text-[11px] font-mono text-slate-400 mt-0.5">
                       SHA-256: {sample.report_hash?.slice(0, 24)}...
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-right">
+                    <div className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
+                      Returned to Analyst Bench
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      Awaiting correction &amp; PIN re-submit
                     </div>
                   </div>
                 )}
