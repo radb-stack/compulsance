@@ -446,7 +446,7 @@ export default function SampleInwardingPage() {
 
         <div className="space-y-2">
                     <label className="block text-xs font-semibold text-slate-700">
-            Select Test Parameters ({selectedSpecIds.length} selected • Showing {Math.min(visibleSpecs.length, 60)} of {visibleSpecs.length} matching)
+            Select Test Parameters ({selectedSpecIds.length} selected • {(discFilter !== "ALL" || matFilter !== "ALL" || paramFilter !== "ALL" || methodFilter !== "ALL" || specSearch) ? `Showing ${Math.min(visibleSpecs.length, 60)} of ${visibleSpecs.length} matching` : `Showing ${Math.min(specs.length, 60)} of ${specs.length} total — select a filter or search to narrow down`})
           </label>
           {React.createElement("div", { className: "space-y-2 pb-1" },
             React.createElement("div", { className: "flex flex-wrap items-center gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200" },
