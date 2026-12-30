@@ -68,12 +68,15 @@ export default function TmReviewPage() {
   const [signingId, setSigningId] = useState<string | null>(null);
   const [orgStaffCount, setOrgStaffCount] = useState<number>(1);
   const [submitterMap, setSubmitterMap] = useState<Record<string, { name: string; at: string }>>({});
+  const [statusTab, setStatusTab] = useState<"PENDING" | "LOCKED" | "ALL">("PENDING");
   const [clientFilter, setClientFilter] = useState("");
+  const [batchSearch, setBatchSearch] = useState("");
+  const [scopeFilter, setScopeFilter] = useState<"ALL" | "ACCREDITED" | "NON_ACCREDITED">("ALL");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [page, setPage] = useState(1);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const PAGE_SIZE = 20;
+  const PAGE_SIZE = 10;
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const loadReviewQueue = async () => {
@@ -244,16 +247,38 @@ export default function TmReviewPage() {
     });
   };
 
+  const pendingCount = samples.filter((s) => s.status === "UNDER_REVIEW").length;
+  const lockedCount = samples.filter((s) => s.status === "LOCKED").length;
+
   const filteredSamples = samples.filter((s) => {
+    if (statusTab === "PENDING" && s.status !== "UNDER_REVIEW") return false;
+    if (statusTab === "LOCKED" && s.status !== "LOCKED") return false;
+    if (scopeFilter === "ACCREDITED" && !s.is_accredited_report) return false;
+    if (scopeFilter === "NON_ACCREDITED" && s.is_accredited_report) return false;
     if (clientFilter && !s.client_name.toLowerCase().includes(clientFilter.toLowerCase())) return false;
+    if (batchSearch) {
+      const q = batchSearch.toLowerCase();
+      const hay = `${s.batch_no || ""} ${s.ulr_number || ""} ${s.blind_sample_code} ${s.sample_description}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
     const refDate = (s.approved_at || s.created_at || "").slice(0, 10);
     if (fromDate && refDate && refDate < fromDate) return false;
     if (toDate && refDate && refDate > toDate) return false;
     return true;
   });
 
-  const totalPages = Math.max(1, Math.ceil(filteredSamples.length / PAGE_SIZE));
-  const paginatedSamples = filteredSamples.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const groupedEntries = Object.entries(
+    filteredSamples.reduce((acc: Record<string, ReviewSample[]>, smp) => {
+      const bKey = smp.batch_no && smp.batch_no.trim() ? `Batch: ${smp.batch_no.trim()} — ${smp.client_name}` : `Single Sample (${smp.blind_sample_code}) — ${smp.client_name}`;
+      if (!acc[bKey]) acc[bKey] = [];
+      acc[bKey].push(smp);
+      return acc;
+    }, {})
+  );
+
+  const totalPages = Math.max(1, Math.ceil(groupedEntries.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginatedGroups = groupedEntries.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
@@ -285,11 +310,52 @@ export default function TmReviewPage() {
         </div>
       )}
 
-      {React.createElement("div", { className: "bg-white rounded-xl border border-slate-200 shadow-sm p-4 flex flex-wrap items-end justify-between gap-3" },
-        React.createElement("div", { className: "flex flex-wrap items-end gap-3" },
+      {React.createElement("div", { className: "bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3" },
+        React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3" },
+          React.createElement("div", { className: "flex flex-wrap items-center gap-1.5" },
+            ([
+              { key: "PENDING", label: `Pending TM Approval (${pendingCount})` },
+              { key: "LOCKED", label: `Signed & Locked (${lockedCount})` },
+              { key: "ALL", label: `All Reports (${samples.length})` },
+            ] as const).map((t) =>
+              React.createElement("button", {
+                key: t.key,
+                type: "button",
+                onClick: () => { setStatusTab(t.key); setPage(1); },
+                className: "px-3.5 py-1.5 rounded-lg text-xs font-semibold border transition " + (
+                  statusTab === t.key
+                    ? "bg-[#0D9488] text-white border-[#0D9488] shadow-sm"
+                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                )
+              }, t.label)
+            )
+          ),
+          React.createElement("div", { className: "flex items-center gap-2 text-xs text-slate-600" },
+            React.createElement("span", null, "Showing " + paginatedGroups.length + " of " + groupedEntries.length + " batches (" + filteredSamples.length + " reports)"),
+            React.createElement("button", { type: "button", disabled: safePage <= 1, onClick: () => setPage(safePage - 1), className: "px-2.5 py-1 rounded border border-slate-300 disabled:opacity-40" }, "Prev"),
+            React.createElement("span", { className: "font-semibold" }, "Page " + safePage + "/" + totalPages),
+            React.createElement("button", { type: "button", disabled: safePage >= totalPages, onClick: () => setPage(safePage + 1), className: "px-2.5 py-1 rounded border border-slate-300 disabled:opacity-40" }, "Next")
+          )
+        ),
+        React.createElement("div", { className: "flex flex-wrap items-end gap-2.5" },
           React.createElement("div", null,
-            React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "Filter by Client Name"),
-            React.createElement("input", { type: "text", placeholder: "Search client...", value: clientFilter, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setClientFilter(e.target.value); setPage(1); }, className: "rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-48" })
+            React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "Client Name"),
+            React.createElement("input", { type: "text", list: "tm-client-list", placeholder: "All or search client...", value: clientFilter, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setClientFilter(e.target.value); setPage(1); }, className: "rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-44" }),
+            React.createElement("datalist", { id: "tm-client-list" },
+              Array.from(new Set(samples.map((x) => x.client_name))).map((cn) => React.createElement("option", { key: cn, value: cn }))
+            )
+          ),
+          React.createElement("div", null,
+            React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "Batch / ULR / Blind ID"),
+            React.createElement("input", { type: "text", placeholder: "e.g. M-7344, BLD-26...", value: batchSearch, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setBatchSearch(e.target.value); setPage(1); }, className: "rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-44" })
+          ),
+          React.createElement("div", null,
+            React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "Report Type"),
+            React.createElement("select", { value: scopeFilter, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => { setScopeFilter(e.target.value as "ALL" | "ACCREDITED" | "NON_ACCREDITED"); setPage(1); }, className: "rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white" },
+              React.createElement("option", { value: "ALL" }, "All Scopes"),
+              React.createElement("option", { value: "ACCREDITED" }, "Accredited (ULR)"),
+              React.createElement("option", { value: "NON_ACCREDITED" }, "Non-Accredited")
+            )
           ),
           React.createElement("div", null,
             React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "From Date"),
@@ -299,13 +365,8 @@ export default function TmReviewPage() {
             React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "To Date"),
             React.createElement("input", { type: "date", value: toDate, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setToDate(e.target.value); setPage(1); }, className: "rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs" })
           ),
-          (clientFilter || fromDate || toDate) && React.createElement("button", { type: "button", onClick: () => { setClientFilter(""); setFromDate(""); setToDate(""); setPage(1); }, className: "text-xs text-slate-500 hover:text-slate-800 px-2 py-1.5" }, "Reset Filters")
-        ),
-        React.createElement("div", { className: "flex items-center gap-2 text-xs text-slate-600" },
-          React.createElement("span", null, "Showing " + paginatedSamples.length + " of " + filteredSamples.length + " (20/page)"),
-          React.createElement("button", { type: "button", disabled: page <= 1, onClick: () => setPage(page - 1), className: "px-2.5 py-1 rounded border border-slate-300 disabled:opacity-40" }, "Prev"),
-          React.createElement("span", { className: "font-semibold" }, "Page " + page + "/" + totalPages),
-          React.createElement("button", { type: "button", disabled: page >= totalPages, onClick: () => setPage(page + 1), className: "px-2.5 py-1 rounded border border-slate-300 disabled:opacity-40" }, "Next")
+          (clientFilter || batchSearch || scopeFilter !== "ALL" || fromDate || toDate) &&
+            React.createElement("button", { type: "button", onClick: () => { setClientFilter(""); setBatchSearch(""); setScopeFilter("ALL"); setFromDate(""); setToDate(""); setPage(1); }, className: "text-xs font-semibold text-slate-600 hover:text-slate-900 px-2.5 py-1.5 border border-slate-200 rounded-lg bg-slate-50" }, "Reset")
         )
       )}
 
@@ -313,17 +374,10 @@ export default function TmReviewPage() {
         <div className="p-8 text-center text-slate-500">Loading Technical Manager review queue...</div>
       ) : filteredSamples.length === 0 ? (
         <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-500 text-sm">
-          No reports awaiting review. Submit a completed sample from Step 5 (Blind Testing Bench) first!
+          {statusTab === "PENDING" ? "All caught up! Zero open reports awaiting Technical Manager approval." : "No reports match your current filter selection."}
         </div>
       ) : (
-        Object.entries(
-          paginatedSamples.reduce((acc: Record<string, ReviewSample[]>, smp) => {
-            const bKey = (smp.batch_no && smp.batch_no.trim()) ? `Batch: ${smp.batch_no.trim()} — ${smp.client_name}` : `Single Sample (${smp.blind_sample_code}) — ${smp.client_name}`;
-            if (!acc[bKey]) acc[bKey] = [];
-            acc[bKey].push(smp);
-            return acc;
-          }, {})
-        ).map(([batchLabel, batchSamples]) => (
+        paginatedGroups.map(([batchLabel, batchSamples]) => (
           <div key={batchLabel} className="rounded-2xl border-2 border-slate-200/90 bg-slate-50/70 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 px-1">
               <div className="text-xs font-bold text-slate-800 flex items-center gap-2">
