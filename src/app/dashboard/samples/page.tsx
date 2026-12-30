@@ -59,6 +59,7 @@ export default function SampleInwardingPage() {
   const [matFilter, setMatFilter] = useState("ALL");
   const [methodFilter, setMethodFilter] = useState("ALL");
   const [paramFilter, setParamFilter] = useState("ALL");
+  const [scopeFilter, setScopeFilter] = useState<"ALL" | "ACCREDITED" | "NON_ACCREDITED">("ALL");
   const [specSearch, setSpecSearch] = useState("");
   type SavedPreset = { id: string; name: string; disc: string; mat: string; param: string; method: string; search: string; specIds: string[] };
   const [savedPresets, setSavedPresets] = useState<SavedPreset[]>([]);
@@ -156,6 +157,8 @@ export default function SampleInwardingPage() {
 
 
   const matchesQuery = (s: SpecMaster) => {
+    if (scopeFilter === "ACCREDITED" && !s.is_accredited) return false;
+    if (scopeFilter === "NON_ACCREDITED" && s.is_accredited) return false;
     if (!specSearch) return true;
     const q = specSearch.toLowerCase();
     return `${s.discipline_group || ""} ${s.material_product || s.standard_code} ${s.parameter_name} ${s.test_method}`.toLowerCase().includes(q);
@@ -465,12 +468,49 @@ export default function SampleInwardingPage() {
                   onClick: handleSavePreset,
                   className: "px-2.5 py-1 rounded-lg bg-[#0D9488] hover:bg-[#0f766e] text-white text-xs font-semibold"
                 }, "+ Save Current as Panel"),
-              activePresetId &&
+                            activePresetId &&
                 React.createElement("button", {
                   type: "button",
                   onClick: handleDeletePreset,
                   className: "px-2 py-1 rounded-lg border border-red-200 bg-red-50 text-red-700 text-xs"
-                }, "Delete")
+                }, "Delete"),
+              React.createElement("div", { className: "ml-auto inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-xs" },
+                (["ALL", "ACCREDITED", "NON_ACCREDITED"] as const).map((mode) => {
+                  const labels = { ALL: "All Scopes", ACCREDITED: "Accredited", NON_ACCREDITED: "Non-Accredited" };
+                  const active = scopeFilter === mode;
+                  return React.createElement("button", {
+                    key: mode,
+                    type: "button",
+                    onClick: () => setScopeFilter(mode),
+                    className: "px-2.5 py-1 rounded-md font-semibold transition " + (
+                      active
+                        ? (mode === "NON_ACCREDITED" ? "bg-amber-600 text-white" : "bg-[#0D9488] text-white")
+                        : "text-slate-600 hover:bg-slate-100"
+                    )
+                  }, labels[mode]);
+                })
+              )
+            ),
+            selectedSpecIds.length > 0 && React.createElement("div", { className: "bg-teal-50/70 border border-teal-200 rounded-lg p-2.5 space-y-1.5" },
+              React.createElement("div", { className: "flex items-center justify-between text-[11px]" },
+                React.createElement("span", { className: "font-bold text-slate-800" }, "Selected Parameters Basket (" + selectedSpecIds.length + "):"),
+                React.createElement("button", { type: "button", onClick: () => setSelectedSpecIds([]), className: "text-red-600 hover:underline font-medium" }, "Clear All")
+              ),
+              React.createElement("div", { className: "flex flex-wrap gap-1.5 max-h-24 overflow-y-auto" },
+                selectedSpecIds.map((sid) => {
+                  const item = specs.find((x) => x.id === sid);
+                  if (!item) return null;
+                  return React.createElement("span", {
+                    key: sid,
+                    className: "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-white border " + (item.is_accredited ? "border-teal-300 text-slate-800" : "border-amber-300 text-amber-900")
+                  },
+                    React.createElement("span", { className: "font-semibold" }, item.parameter_name),
+                    React.createElement("span", { className: "text-[10px] text-slate-500" }, "(" + (item.material_product || item.standard_code) + ")"),
+                    React.createElement("span", { className: "text-[9px] font-bold px-1 rounded " + (item.is_accredited ? "bg-teal-50 text-[#0D9488]" : "bg-amber-100 text-amber-800") }, item.is_accredited ? "NABL" : "Non-Acc"),
+                    React.createElement("button", { type: "button", onClick: () => toggleSpec(sid), className: "text-slate-400 hover:text-red-600 font-bold ml-0.5" }, "×")
+                  );
+                })
+              )
             ),
             React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
               React.createElement("input", {
@@ -483,7 +523,7 @@ export default function SampleInwardingPage() {
               (discFilter !== "ALL" || matFilter !== "ALL" || paramFilter !== "ALL" || methodFilter !== "ALL" || specSearch) &&
                 React.createElement("button", {
                   type: "button",
-                  onClick: () => { setDiscFilter("ALL"); setMatFilter("ALL"); setParamFilter("ALL"); setMethodFilter("ALL"); setSpecSearch(""); setActivePresetId(""); },
+                  onClick: () => { setDiscFilter("ALL"); setMatFilter("ALL"); setParamFilter("ALL"); setMethodFilter("ALL"); setScopeFilter("ALL"); setSpecSearch(""); setActivePresetId(""); },
                   className: "px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700"
                 }, "Reset Filters")
             ),
