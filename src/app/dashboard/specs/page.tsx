@@ -82,6 +82,8 @@ export default function SpecMasterPage() {
   const [scopeFilter, setScopeFilter] = useState<"ALL" | "ACCREDITED" | "NON_ACCREDITED">("ALL");
   const [specPage, setSpecPage] = useState(1);
   const [editingSpec, setEditingSpec] = useState<SpecMaster | null>(null);
+  const [editingInst, setEditingInst] = useState<Instrument | null>(null);
+  const [skippedInstDups, setSkippedInstDups] = useState<string[]>([]);
   const SPEC_PAGE_SIZE = 30;
   const [defaultStandard, setDefaultStandard] = useState("IS 10500 / FSSAI");
   const [importMode, setImportMode] = useState<"ACCREDITED" | "NON_ACCREDITED">("ACCREDITED");
@@ -494,12 +496,23 @@ await loadScript(xlsxUrl);
   const handleSeedInstruments = async () => {
     if (!orgId) return;
     setSaving(true);
-    await supabase.from("instruments").insert([
-      { organization_id: orgId, instrument_code: "INST-AUTO-01", name: "Roche Cobas Biochemistry Analyzer", calibration_due_date: "2027-12-31", status: "ACTIVE" },
-      { organization_id: orgId, instrument_code: "INST-HPLC-02", name: "Bio-Rad D-10 HbA1c Analyzer", calibration_due_date: "2027-10-15", status: "ACTIVE" },
-      { organization_id: orgId, instrument_code: "INST-CENT-03", name: "Refrigerated Centrifuge (Expired Demo)", calibration_due_date: "2025-01-10", status: "OUT_OF_CALIBRATION" }
-    ]);
-    setMessage({ type: "success", text: "Loaded 3 calibrated lab instruments!" });
+    setSkippedInstDups([]);
+    const seeds = [
+      { instrument_code: "INST-AUTO-01", name: "Roche Cobas Biochemistry Analyzer", calibration_due_date: "2027-12-31", status: "ACTIVE" },
+      { instrument_code: "INST-HPLC-02", name: "Bio-Rad D-10 HbA1c Analyzer", calibration_due_date: "2027-10-15", status: "ACTIVE" },
+      { instrument_code: "INST-CENT-03", name: "Refrigerated Centrifuge (Expired Demo)", calibration_due_date: "2025-01-10", status: "OUT_OF_CALIBRATION" },
+    ];
+    const existing = new Set(instruments.map((i) => i.instrument_code.trim().toLowerCase()));
+    const toInsert = seeds.filter((sd) => !existing.has(sd.instrument_code.toLowerCase()));
+    const skipped = seeds.filter((sd) => existing.has(sd.instrument_code.toLowerCase())).map((sd) => sd.instrument_code + " (" + sd.name + ")");
+    setSkippedInstDups(skipped);
+    if (toInsert.length === 0) {
+      setMessage({ type: "error", text: "All 3 sample instruments already exist — 0 duplicates added." });
+      setSaving(false);
+      return;
+    }
+    await supabase.from("instruments").insert(toInsert.map((x) => ({ organization_id: orgId, ...x })));
+    setMessage({ type: "success", text: "Loaded " + toInsert.length + " sample instrument(s)!" + (skipped.length ? " (" + skipped.length + " duplicate(s) skipped)" : "") });
     fetchAll();
     setSaving(false);
   };
@@ -507,21 +520,110 @@ await loadScript(xlsxUrl);
   const handleAddInstrument = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!orgId) return;
+    const code = newInst.instrument_code.trim();
+    if (instruments.some((i) => i.instrument_code.trim().toLowerCase() === code.toLowerCase())) {
+      setMessage({ type: "error", text: 'Duplicate Instrument ID "' + code + '" already exists.' });
+      return;
+    }
     setSaving(true);
     const isExpired = new Date(newInst.calibration_due_date) < new Date();
     const { error } = await supabase.from("instruments").insert({
       organization_id: orgId,
-      instrument_code: newInst.instrument_code.trim(),
+      instrument_code: code,
       name: newInst.name.trim(),
       calibration_due_date: newInst.calibration_due_date,
       certificate_url: newInst.certificate_url.trim() || null,
       status: isExpired ? "OUT_OF_CALIBRATION" : "ACTIVE",
     });
-    if (!error) {
+    if (error) setMessage({ type: "error", text: error.message });
+    else {
       setNewInst({ instrument_code: "", name: "", calibration_due_date: "", certificate_url: "", status: "ACTIVE" });
-      setMessage({ type: "success", text: "Instrument registered." });
+      setMessage({ type: "success", text: 'Instrument "' + code + '" registered.' });
       fetchAll();
     }
+    setSaving(false);
+  };
+
+  const handleSaveEditInstrument = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingInst) return;
+    const code = editingInst.instrument_code.trim();
+    if (instruments.some((i) => i.id !== editingInst.id && i.instrument_code.trim().toLowerCase() === code.toLowerCase())) {
+      setMessage({ type: "error", text: 'Another instrument already uses ID "' + code + '".' });
+      return;
+    }
+    setSaving(true);
+    const isExpired = new Date(editingInst.calibration_due_date) < new Date();
+    const { error } = await supabase.from("instruments").update({
+      instrument_code: code,
+      name: editingInst.name.trim(),
+      calibration_due_date: editingInst.calibration_due_date,
+      status: isExpired ? "OUT_OF_CALIBRATION" : "ACTIVE",
+    }).eq("id", editingInst.id);
+    if (error) setMessage({ type: "error", text: error.message });
+    else {
+      setMessage({ type: "success", text: 'Updated instrument "' + code + '".' });
+      setEditingInst(null);
+      fetchAll();
+    }
+    setSaving(false);
+  };
+
+  const handleDeleteInstrument = async (inst: Instrument) => {
+    if (!window.confirm('Remove instrument "' + inst.instrument_code + ' — ' + inst.name + '"?')) return;
+    const { error } = await supabase.from("instruments").delete().eq("id", inst.id);
+    if (error) setMessage({ type: "error", text: error.message });
+    else {
+      setMessage({ type: "success", text: 'Removed instrument "' + inst.instrument_code + '".' });
+      fetchAll();
+    }
+  };
+
+  const handleDownloadInstrumentTemplate = () => {
+    const csv = "InstrumentID,EquipmentName,CalibrationDueDate\nINST-GCMS-04,Agilent 7890B GC-MS System,2027-11-30\nINST-BAL-05,Mettler Toledo Analytical Balance,2027-08-15";
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+    a.download = "Compulsance_Equipment_Template.csv";
+    a.click();
+  };
+
+  const handleInstrumentFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !orgId) return;
+    setSaving(true);
+    setSkippedInstDups([]);
+    try {
+      const xlsxUrl = atob("aHR0cHM6Ly9jZG4uc2hlZXRqcy5jb20veGxzeC0wLjIwLjMvcGFja2FnZS9kaXN0L3hsc3guZnVsbC5taW4uanM=");
+      await loadScript(xlsxUrl);
+      const XLSX = (window as unknown as { XLSX: any }).XLSX;
+      const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+      const rows: Record<string, unknown>[] = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "", raw: false });
+      const existing = new Set(instruments.map((i) => i.instrument_code.trim().toLowerCase()));
+      const seen = new Set<string>();
+      const toInsert: { organization_id: string; instrument_code: string; name: string; calibration_due_date: string; status: string }[] = [];
+      const dups: string[] = [];
+      for (const r of rows) {
+        const keys = Object.keys(r);
+        const get = (re: RegExp) => { const k = keys.find((x) => re.test(x)); return k ? String(r[k]).trim() : ""; };
+        const code = get(/id|code|inst/i);
+        const name = get(/name|equip|instrument|desc/i);
+        let due = get(/due|date|valid|cal/i);
+        const m = due.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+        if (m) due = m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0");
+        if (!code || !name || !due) continue;
+        const k = code.toLowerCase();
+        if (existing.has(k) || seen.has(k)) dups.push(code + " (" + name + ")");
+        else { seen.add(k); toInsert.push({ organization_id: orgId, instrument_code: code, name, calibration_due_date: due, status: new Date(due) < new Date() ? "OUT_OF_CALIBRATION" : "ACTIVE" }); }
+      }
+      setSkippedInstDups(dups);
+      if (toInsert.length === 0) setMessage({ type: "error", text: dups.length ? "All " + dups.length + " instrument(s) already exist — 0 imported." : "No valid rows found." });
+      else {
+        const { error } = await supabase.from("instruments").insert(toInsert);
+        if (error) setMessage({ type: "error", text: error.message });
+        else { setMessage({ type: "success", text: "Imported " + toInsert.length + " new instrument(s)!" + (dups.length ? " (" + dups.length + " duplicate(s) skipped)" : "") }); fetchAll(); }
+      }
+    } catch (err: unknown) { setMessage({ type: "error", text: err instanceof Error ? err.message : "Failed to parse file" }); }
     setSaving(false);
   };
 
@@ -947,11 +1049,44 @@ await loadScript(xlsxUrl);
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
-        <div className="flex items-center gap-2 text-base font-semibold text-slate-800 border-b border-slate-100 pb-3">
-          <Wrench className="w-5 h-5 text-[#0D9488]" />
-          Calibrated Equipment Master (Step 5 Bench Gate)
-          {React.createElement("button", { type: "button", onClick: handleSeedInstruments, className: "ml-auto bg-teal-50 hover:bg-teal-100 text-[#0D9488] border border-teal-200 text-xs font-semibold px-3 py-1.5 rounded-lg" }, "1-Click Load Sample Instruments")}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-base font-semibold text-slate-800 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2">
+            <Wrench className="w-5 h-5 text-[#0D9488]" />
+            <span>Calibrated Equipment Master ({instruments.length})</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={handleDownloadInstrumentTemplate} className="inline-flex items-center gap-1 border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium px-2.5 py-1.5 rounded-lg">
+              <Download className="w-3.5 h-3.5" /> Template
+            </button>
+            <label className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+              <Upload className="w-3.5 h-3.5 text-[#0D9488]" /> Upload Excel/CSV
+              <input type="file" accept=".xlsx,.xls,.csv" onChange={handleInstrumentFileUpload} className="hidden" />
+            </label>
+            <button type="button" onClick={handleSeedInstruments} className="bg-teal-50 hover:bg-teal-100 text-[#0D9488] border border-teal-200 text-xs font-semibold px-3 py-1.5 rounded-lg">
+              1-Click Load Sample Instruments
+            </button>
+          </div>
         </div>
+        {skippedInstDups.length > 0 && (
+          <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs">
+            <span className="font-bold">Skipped {skippedInstDups.length} Duplicate Instrument(s): </span>
+            {skippedInstDups.join(" • ")}
+          </div>
+        )}
+        {editingInst && (
+          <form onSubmit={handleSaveEditInstrument} className="bg-amber-50 rounded-xl border border-amber-300 p-4 space-y-3">
+            <div className="text-xs font-bold text-amber-900">Edit Equipment: {editingInst.instrument_code}</div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <input type="text" required placeholder="Instrument ID *" value={editingInst.instrument_code} onChange={(e) => setEditingInst({ ...editingInst, instrument_code: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono" />
+              <input type="text" required placeholder="Equipment Name *" value={editingInst.name} onChange={(e) => setEditingInst({ ...editingInst, name: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" />
+              <input type="date" required value={editingInst.calibration_due_date} onChange={(e) => setEditingInst({ ...editingInst, calibration_due_date: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setEditingInst(null)} className="px-3 py-1 text-xs rounded border border-slate-300 bg-white text-slate-700">Cancel</button>
+              <button type="submit" disabled={saving} className="px-3.5 py-1 text-xs font-semibold rounded bg-slate-900 text-white">Save Equipment</button>
+            </div>
+          </form>
+        )}
         <form onSubmit={handleAddInstrument} className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <input
             type="text"
@@ -992,6 +1127,7 @@ await loadScript(xlsxUrl);
                 <th className="py-2 px-3 font-medium">Equipment Name</th>
                 <th className="py-2 px-3 font-medium">Calibration Due</th>
                 <th className="py-2 px-3 font-medium">Bench Status</th>
+                <th className="py-2 px-3 font-medium text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -1013,6 +1149,10 @@ await loadScript(xlsxUrl);
                           Calibrated &amp; Active
                         </span>
                       )}
+                    </td>
+                    <td className="py-2 px-3 text-right whitespace-nowrap">
+                      <button type="button" onClick={() => setEditingInst({ ...inst })} className="px-2 py-1 mr-1.5 rounded border border-slate-300 hover:bg-slate-100 text-xs text-slate-700">Edit</button>
+                      <button type="button" onClick={() => handleDeleteInstrument(inst)} className="text-slate-400 hover:text-red-600 align-middle" title="Remove Instrument"><Trash2 className="w-4 h-4 inline" /></button>
                     </td>
                   </tr>
                 );
