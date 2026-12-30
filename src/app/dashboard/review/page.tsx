@@ -66,6 +66,39 @@ export default function TmReviewPage() {
   const [pins, setPins] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [signingId, setSigningId] = useState<string | null>(null);
+  const [pushbackSampleId, setPushbackSampleId] = useState<string | null>(null);
+  const [pushbackReason, setPushbackReason] = useState("");
+  const [pushingBack, setPushingBack] = useState(false);
+
+  const handleConfirmPushback = async (sample: ReviewSample) => {
+    if (!orgId || !userId) return;
+    if (pushbackReason.trim().length < 5) {
+      return setMessage({ type: "error", text: "ISO 17025 Cl. 7.10 requires a clear Pushback / Nonconforming Work reason (min 5 characters)." });
+    }
+    setPushingBack(true);
+    const { error } = await supabase.from("samples").update({ status: "IN_TESTING" }).eq("id", sample.id);
+    if (error) {
+      setMessage({ type: "error", text: error.message });
+    } else {
+      await supabase.from("audit_logs").insert({
+        organization_id: orgId,
+        user_id: userId,
+        table_name: "samples",
+        record_id: sample.id,
+        action: "UPDATE",
+        new_value: { status: "IN_TESTING", pushback_reason: pushbackReason.trim(), report_type: sample.is_accredited_report ? "ACCREDITED" : "NON_ACCREDITED" },
+        reason_for_change: `TM Pushback to Bench (ISO 17025 Cl. 7.10) for ${sample.ulr_number || sample.blind_sample_code}: ${pushbackReason.trim()}`,
+      });
+      setMessage({
+        type: "success",
+        text: `Sent ${sample.blind_sample_code} (${sample.is_accredited_report ? "Accredited" : "Non-Accredited"}) back to Blind Testing Bench with Nonconforming Work reason.`,
+      });
+      setPushbackSampleId(null);
+      setPushbackReason("");
+      loadReviewQueue();
+    }
+    setPushingBack(false);
+  };
   const [orgStaffCount, setOrgStaffCount] = useState<number>(1);
   const [submitterMap, setSubmitterMap] = useState<Record<string, { name: string; at: string }>>({});
   const [showSigned, setShowSigned] = useState(false);
@@ -443,7 +476,17 @@ export default function TmReviewPage() {
                 </div>
 
                 {!isLocked ? (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPushbackSampleId(pushbackSampleId === sample.id ? null : sample.id);
+                        setPushbackReason("");
+                      }}
+                      className="inline-flex items-center gap-1.5 border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold px-3 py-2 rounded-lg"
+                    >
+                      Send Back to Bench
+                    </button>
                     <div className="relative">
                       <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
                       <input

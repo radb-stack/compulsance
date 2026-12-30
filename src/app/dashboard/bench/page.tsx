@@ -73,6 +73,7 @@ export default function BlindBenchPage() {
   const [submitModal, setSubmitModal] = useState<{ sampleId: string; blindCode: string; fileCount: number; testCount: number } | null>(null);
   const [analystPinInput, setAnalystPinInput] = useState("");
   const [savedAnalystPin, setSavedAnalystPin] = useState<string | null>(null);
+  const [pushbackNotes, setPushbackNotes] = useState<Record<string, { reason: string; at: string }>>({});
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const loadBench = async () => {
@@ -105,6 +106,22 @@ export default function BlindBenchPage() {
       const { data: pinRow } = await supabase.from("user_profiles").select("esign_pin_hash").eq("id", userId).single();
       if (pinRow?.esign_pin_hash) setSavedAnalystPin(pinRow.esign_pin_hash);
     }
+    
+    const { data: pbLogs } = await supabase
+      .from("audit_logs")
+      .select("record_id, created_at, new_value")
+      .eq("organization_id", orgId)
+      .eq("table_name", "samples")
+      .order("created_at", { ascending: false })
+      .limit(200);
+    const pbMap: Record<string, { reason: string; at: string }> = {};
+    (pbLogs || []).forEach((lg: { record_id: string; created_at: string; new_value?: { status?: string; pushback_reason?: string } | null }) => {
+      if (lg.new_value?.status === "IN_TESTING" && lg.new_value?.pushback_reason && !pbMap[lg.record_id]) {
+        pbMap[lg.record_id] = { reason: lg.new_value.pushback_reason, at: new Date(lg.created_at).toLocaleString() };
+      }
+    });
+    setPushbackNotes(pbMap);
+
     setLoading(false);
   };
 
@@ -597,6 +614,15 @@ export default function BlindBenchPage() {
               </div>
 
               
+              
+              {pushbackNotes[sampleId] && React.createElement("div", { className: "p-3 rounded-lg bg-red-50 border border-red-300 text-xs text-red-900 flex items-start gap-2" },
+                React.createElement(ShieldAlert, { className: "w-4 h-4 text-red-600 shrink-0 mt-0.5" }),
+                React.createElement("div", null,
+                  React.createElement("div", { className: "font-bold" }, "Returned by Technical Manager / QA (ISO 17025 Cl. 7.10 Nonconforming Work) • " + pushbackNotes[sampleId].at),
+                  React.createElement("div", { className: "mt-0.5" }, "Action Required: " + pushbackNotes[sampleId].reason)
+                )
+              )}
+
               {(() => {
                 const files = Array.isArray(sampleInfo.raw_data_files) ? sampleInfo.raw_data_files : [];
                 const canEditFiles = sampleInfo.status === "IN_TESTING" || sampleInfo.status === "OOS_CAPA";
