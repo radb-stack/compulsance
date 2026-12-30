@@ -76,6 +76,12 @@ export default function SpecMasterPage() {
   const [scanStatus, setScanStatus] = useState("");
   const [discFilter, setDiscFilter] = useState("ALL");
   const [matFilter, setMatFilter] = useState("ALL");
+  const [paramFilter, setParamFilter] = useState("ALL");
+  const [methodFilter, setMethodFilter] = useState("ALL");
+  const [scopeFilter, setScopeFilter] = useState<"ALL" | "ACCREDITED" | "NON_ACCREDITED">("ALL");
+  const [specPage, setSpecPage] = useState(1);
+  const [editingSpec, setEditingSpec] = useState<SpecMaster | null>(null);
+  const SPEC_PAGE_SIZE = 30;
   const [defaultStandard, setDefaultStandard] = useState("IS 10500 / FSSAI");
   const [importMode, setImportMode] = useState<"ACCREDITED" | "NON_ACCREDITED">("ACCREDITED");
   const [message, setMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
@@ -103,7 +109,10 @@ export default function SpecMasterPage() {
     if (!orgId) return;
     setLoading(true);
     const [{ data: specData }, { data: instData }] = await Promise.all([
-      supabase.from("spec_masters").select("*").eq("organization_id", orgId).order("id", { ascending: true }).limit(5000),
+      Promise.all([
+        supabase.from("spec_masters").select("*").eq("organization_id", orgId).order("id", { ascending: true }).range(0, 999),
+        supabase.from("spec_masters").select("*").eq("organization_id", orgId).order("id", { ascending: true }).range(1000, 2999),
+      ]).then(([r1, r2]) => ({ data: [...(r1.data || []), ...(r2.data || [])] })),
       supabase.from("instruments").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }),
     ]);
     if (specData) setSpecs(specData as SpecMaster[]);
@@ -430,12 +439,56 @@ await loadScript(xlsxUrl);
     setSaving(false);
   };
 
-  const filteredSpecs = specs.filter(
-    (s) =>
-      s.parameter_name.toLowerCase().includes(search.toLowerCase()) ||
-      (s.discipline_group || "").toLowerCase().includes(search.toLowerCase()) || (s.material_product || s.standard_code).toLowerCase().includes(search.toLowerCase()) ||
-      s.test_method.toLowerCase().includes(search.toLowerCase())
-  );
+  
+  const handleSaveEditSpec = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSpec) return;
+    setSaving(true);
+    const { error } = await supabase.from("spec_masters").update({
+      discipline_group: editingSpec.discipline_group?.trim() || "GENERAL TESTING",
+      material_product: editingSpec.material_product?.trim() || editingSpec.standard_code,
+      standard_code: editingSpec.material_product?.trim() || editingSpec.standard_code,
+      parameter_name: editingSpec.parameter_name.trim(),
+      test_method: editingSpec.test_method.trim(),
+      unit: editingSpec.unit.trim(),
+      min_limit: editingSpec.min_limit,
+      max_limit: editingSpec.max_limit,
+      is_accredited: editingSpec.is_accredited,
+    }).eq("id", editingSpec.id);
+    if (error) setMessage({ type: "error", text: error.message });
+    else {
+      setMessage({ type: "success", text: "Updated specification: " + editingSpec.parameter_name });
+      setEditingSpec(null);
+      fetchAll();
+    }
+    setSaving(false);
+  };
+
+  const matchesSpecQuery = (s: SpecMaster) => {
+    if (scopeFilter === "ACCREDITED" && !s.is_accredited) return false;
+    if (scopeFilter === "NON_ACCREDITED" && s.is_accredited) return false;
+    if (!search) return true;
+    const q = search.toLowerCase();
+    return `${s.discipline_group || ""} ${s.material_product || s.standard_code} ${s.parameter_name} ${s.test_method}`.toLowerCase().includes(q);
+  };
+
+  const availDiscs = Array.from(new Set(specs.filter((s) => matchesSpecQuery(s) && (matFilter === "ALL" || (s.material_product || s.standard_code) === matFilter) && (paramFilter === "ALL" || s.parameter_name === paramFilter) && (methodFilter === "ALL" || s.test_method === methodFilter)).map((s) => s.discipline_group || "GENERAL").filter(Boolean))).sort();
+  const availMats = Array.from(new Set(specs.filter((s) => matchesSpecQuery(s) && (discFilter === "ALL" || (s.discipline_group || "GENERAL") === discFilter) && (paramFilter === "ALL" || s.parameter_name === paramFilter) && (methodFilter === "ALL" || s.test_method === methodFilter)).map((s) => s.material_product || s.standard_code || "General").filter(Boolean))).sort();
+  const availParams = Array.from(new Set(specs.filter((s) => matchesSpecQuery(s) && (discFilter === "ALL" || (s.discipline_group || "GENERAL") === discFilter) && (matFilter === "ALL" || (s.material_product || s.standard_code) === matFilter) && (methodFilter === "ALL" || s.test_method === methodFilter)).map((s) => s.parameter_name).filter(Boolean))).sort();
+  const availMethods = Array.from(new Set(specs.filter((s) => matchesSpecQuery(s) && (discFilter === "ALL" || (s.discipline_group || "GENERAL") === discFilter) && (matFilter === "ALL" || (s.material_product || s.standard_code) === matFilter) && (paramFilter === "ALL" || s.parameter_name === paramFilter)).map((s) => s.test_method || "As per Method").filter(Boolean))).sort();
+
+  const filteredSpecs = specs.filter((s) => {
+    const d = s.discipline_group || "GENERAL";
+    const m = s.material_product || s.standard_code || "General";
+    if (discFilter !== "ALL" && d !== discFilter) return false;
+    if (matFilter !== "ALL" && m !== matFilter) return false;
+    if (paramFilter !== "ALL" && s.parameter_name !== paramFilter) return false;
+    if (methodFilter !== "ALL" && (s.test_method || "As per Method") !== methodFilter) return false;
+    return matchesSpecQuery(s);
+  });
+  const totalSpecPages = Math.max(1, Math.ceil(filteredSpecs.length / SPEC_PAGE_SIZE));
+  const safeSpecPage = Math.min(specPage, totalSpecPages);
+  const paginatedSpecs = filteredSpecs.slice((safeSpecPage - 1) * SPEC_PAGE_SIZE, safeSpecPage * SPEC_PAGE_SIZE);
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
@@ -640,21 +693,92 @@ await loadScript(xlsxUrl);
       </form>
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h2 className="text-base font-semibold text-slate-800">
-            Configured Specifications ({filteredSpecs.length})
-          </h2>
-          <div className="relative w-full sm:w-64">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              placeholder="Search parameter or IS code..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-            />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-base font-semibold text-slate-800">
+              Configured Specifications ({filteredSpecs.length})
+            </h2>
+            <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-0.5 text-xs">
+              {(["ALL", "ACCREDITED", "NON_ACCREDITED"] as const).map((mode) => {
+                const labels = { ALL: "All Scopes", ACCREDITED: "Accredited", NON_ACCREDITED: "Non-Accredited" };
+                const act = scopeFilter === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => { setScopeFilter(mode); setSpecPage(1); }}
+                    className={"px-2.5 py-1 rounded-md font-semibold transition " + (act ? (mode === "NON_ACCREDITED" ? "bg-amber-600 text-white" : "bg-[#0D9488] text-white") : "text-slate-600 hover:bg-slate-200/70")}
+                  >
+                    {labels[mode]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="relative flex-1 sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                placeholder="Search parameter, matrix or method..."
+                value={search}
+                onChange={(e) => { setSearch(e.target.value); setSpecPage(1); }}
+                className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            {(discFilter !== "ALL" || matFilter !== "ALL" || paramFilter !== "ALL" || methodFilter !== "ALL" || scopeFilter !== "ALL" || search) && (
+              <button
+                type="button"
+                onClick={() => { setDiscFilter("ALL"); setMatFilter("ALL"); setParamFilter("ALL"); setMethodFilter("ALL"); setScopeFilter("ALL"); setSearch(""); setSpecPage(1); }}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700"
+              >
+                Reset
+              </button>
+            )}
           </div>
         </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+          <select value={discFilter} onChange={(e) => { setDiscFilter(e.target.value); setSpecPage(1); }} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+            <option value="ALL">Discipline / Group ({availDiscs.length})</option>
+            {availDiscs.map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
+          <select value={matFilter} onChange={(e) => { setMatFilter(e.target.value); setSpecPage(1); }} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+            <option value="ALL">Materials or Products tested ({availMats.length})</option>
+            {availMats.map((m) => <option key={m} value={m}>{m}</option>)}
+          </select>
+          <select value={paramFilter} onChange={(e) => { setParamFilter(e.target.value); setSpecPage(1); }} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+            <option value="ALL">Component, parameter ({availParams.length})</option>
+            {availParams.map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+          <select value={methodFilter} onChange={(e) => { setMethodFilter(e.target.value); setSpecPage(1); }} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs">
+            <option value="ALL">Test Method Specification ({availMethods.length})</option>
+            {availMethods.map((tm) => <option key={tm} value={tm}>{tm}</option>)}
+          </select>
+        </div>
+
+        {editingSpec && (
+          <form onSubmit={handleSaveEditSpec} className="bg-amber-50 rounded-xl border border-amber-300 p-4 space-y-3">
+            <div className="text-xs font-bold text-amber-900">Edit Specification: {editingSpec.parameter_name}</div>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+              <input type="text" placeholder="Discipline / Group" value={editingSpec.discipline_group || ""} onChange={(e) => setEditingSpec({ ...editingSpec, discipline_group: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+              <input type="text" placeholder="Materials or Products tested" value={editingSpec.material_product || editingSpec.standard_code} onChange={(e) => setEditingSpec({ ...editingSpec, material_product: e.target.value, standard_code: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+              <input type="text" required placeholder="Component, parameter *" value={editingSpec.parameter_name} onChange={(e) => setEditingSpec({ ...editingSpec, parameter_name: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold" />
+              <input type="text" required placeholder="Test Method Specification *" value={editingSpec.test_method} onChange={(e) => setEditingSpec({ ...editingSpec, test_method: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono" />
+              <input type="number" step="any" placeholder="Min Limit" value={editingSpec.min_limit ?? ""} onChange={(e) => setEditingSpec({ ...editingSpec, min_limit: e.target.value === "" ? null : Number(e.target.value) })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+              <input type="number" step="any" placeholder="Max Limit" value={editingSpec.max_limit ?? ""} onChange={(e) => setEditingSpec({ ...editingSpec, max_limit: e.target.value === "" ? null : Number(e.target.value) })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+              <input type="text" required placeholder="Unit *" value={editingSpec.unit} onChange={(e) => setEditingSpec({ ...editingSpec, unit: e.target.value })} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs" />
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-800 px-2">
+                <input type="checkbox" checked={editingSpec.is_accredited} onChange={(e) => setEditingSpec({ ...editingSpec, is_accredited: e.target.checked })} />
+                NABL Accredited
+              </label>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setEditingSpec(null)} className="px-3 py-1 text-xs rounded border border-slate-300 bg-white text-slate-700">Cancel</button>
+              <button type="submit" disabled={saving} className="px-3.5 py-1 text-xs font-semibold rounded bg-slate-900 text-white">Save Changes</button>
+            </div>
+          </form>
+        )}
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
@@ -665,7 +789,7 @@ await loadScript(xlsxUrl);
                 <th className="py-2.5 px-3 font-medium">Test Method Specification</th>
                 <th className="py-2.5 px-3 font-medium">Range</th>
                 <th className="py-2.5 px-3 font-medium">NABL Scope</th>
-                <th className="py-2.5 px-3 font-medium text-right">Remove</th>
+                <th className="py-2.5 px-3 font-medium text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -676,7 +800,7 @@ await loadScript(xlsxUrl);
                   </td>
                 </tr>
               ) : (
-                filteredSpecs.slice(0, 150).map((spec) => (
+                paginatedSpecs.map((spec) => (
                   <tr key={spec.id} className="hover:bg-slate-50/70">
                     <td className="py-2.5 px-3 text-xs text-slate-600">{spec.discipline_group || "GENERAL"}</td>
                     <td className="py-2.5 px-3 text-xs font-medium text-slate-800">{spec.material_product || spec.standard_code}</td>
@@ -697,21 +821,26 @@ await loadScript(xlsxUrl);
                         </span>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSpec(spec.id)}
-                        className="text-slate-400 hover:text-red-600"
-                      >
-                        <Trash2 className="w-4 h-4 inline" />
-                      </button>
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button type="button" onClick={() => setEditingSpec({ ...spec })} className="px-2 py-1 mr-1.5 rounded border border-slate-300 hover:bg-slate-100 text-xs text-slate-700">Edit</button>
+                      <button type="button" onClick={() => handleDeleteSpec(spec.id)} className="text-slate-400 hover:text-red-600 align-middle" title="Delete Specification"><Trash2 className="w-4 h-4 inline" /></button>
                     </td>
                   </tr>
                 ))
               )}
-            </tbody>
+                        </tbody>
           </table>
         </div>
+        {filteredSpecs.length > SPEC_PAGE_SIZE && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 text-xs text-slate-600">
+            <div>Showing {(safeSpecPage - 1) * SPEC_PAGE_SIZE + 1}–{Math.min(safeSpecPage * SPEC_PAGE_SIZE, filteredSpecs.length)} of {filteredSpecs.length} specifications</div>
+            <div className="flex items-center gap-2">
+              <button type="button" disabled={safeSpecPage <= 1} onClick={() => setSpecPage((p) => Math.max(1, p - 1))} className="px-3 py-1 rounded border border-slate-300 bg-white disabled:opacity-40">Previous</button>
+              <span className="font-semibold text-slate-800">Page {safeSpecPage} of {totalSpecPages}</span>
+              <button type="button" disabled={safeSpecPage >= totalSpecPages} onClick={() => setSpecPage((p) => Math.min(totalSpecPages, p + 1))} className="px-3 py-1 rounded border border-slate-300 bg-white disabled:opacity-40">Next</button>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
