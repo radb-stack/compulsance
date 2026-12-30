@@ -27,10 +27,20 @@ type LockedReport = {
   status: string;
   report_hash: string;
   approved_at: string;
+  client_id?: string | null;
+  revision_number?: number | null;
+  amended_from_ulr?: string | null;
+  amendment_reason?: string | null;
+  superseded_by_ulr?: string | null;
   test_results: {
     id: string;
+    spec_id?: string;
+    instrument_id?: string | null;
+    analyst_id?: string | null;
     observed_value: number | null;
     retest_value: number | null;
+    is_oos?: boolean;
+    capa_notes?: string | null;
     spec_masters: {
       standard_code: string;
       parameter_name: string;
@@ -51,6 +61,12 @@ export default function StatutoryPortalPage() {
   );
 
   const orgId = session?.profile?.organization_id || session?.organization?.id;
+  const userId = session?.profile?.id;
+  const userRole = session?.profile?.role || "ANALYST";
+  const allowedMods = (session?.profile as { allowed_modules?: string[] } | undefined)?.allowed_modules;
+  const canIssueAmendment =
+    (userRole === "TECHNICAL_MANAGER" || userRole === "QA_HEAD") &&
+    (!allowedMods || allowedMods.length === 0 || allowedMods.includes("amend_coa"));
   const org = session?.organization;
 
   const [reports, setReports] = useState<LockedReport[]>([]);
@@ -58,6 +74,17 @@ export default function StatutoryPortalPage() {
   const [customerFilter, setCustomerFilter] = useState<string>("ALL");
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [showAmendModal, setShowAmendModal] = useState(false);
+  const [amending, setAmending] = useState(false);
+  const [amendMsg, setAmendMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [amendForm, setAmendForm] = useState({
+    client_name: "",
+    client_address: "",
+    sample_description: "",
+    batch_no: "",
+    amendment_reason: "",
+    pin: "",
+  });
 
   useEffect(() => {
     async function loadLockedReports() {
@@ -66,7 +93,7 @@ export default function StatutoryPortalPage() {
       const { data } = await supabase
         .from("samples")
         .select(
-          "id, ulr_number, blind_sample_code, client_name, client_address, sample_description, batch_no, tamper_seal_intact, holding_time_valid, is_accredited_report, status, report_hash, approved_at, test_results(id, observed_value, retest_value, spec_masters(standard_code, parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
+          "id, client_id, ulr_number, blind_sample_code, client_name, client_address, sample_description, batch_no, tamper_seal_intact, holding_time_valid, is_accredited_report, status, report_hash, approved_at, revision_number, amended_from_ulr, amendment_reason, superseded_by_ulr, test_results(id, spec_id, instrument_id, analyst_id, observed_value, retest_value, is_oos, capa_notes, spec_masters(standard_code, parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
         )
         .eq("organization_id", orgId)
         .eq("status", "LOCKED")
@@ -91,6 +118,132 @@ export default function StatutoryPortalPage() {
     const target = encodeURIComponent(getVerifyUrl(hash));
     const qrBase = atob("aHR0cHM6Ly9hcGkucXJzZXJ2ZXIuY29tL3YxL2NyZWF0ZS1xci1jb2RlLz9zaXplPTE4MHgxODAmZGF0YT0=");
     return `${qrBase}${target}`;
+  };
+
+  
+  const computeSha256 = async (payload: string) => {
+    const data = new TextEncoder().encode(payload);
+    const buf = await crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  };
+
+  const openAmendModal = () => {
+    if (!selectedReport) return;
+    setAmendMsg(null);
+    setAmendForm({
+      client_name: selectedReport.client_name,
+      client_address: selectedReport.client_address || "",
+      sample_description: selectedReport.sample_description,
+      batch_no: selectedReport.batch_no || "",
+      amendment_reason: "",
+      pin: "",
+    });
+    setShowAmendModal(true);
+  };
+
+  const handleConfirmAmendment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedReport || !orgId || !userId) return;
+    setAmendMsg(null);
+    if (!canIssueAmendment) {
+      return setAmendMsg({ type: "error", text: "RBAC Violation: Only Technical Manager or QA Head with Amended COA (R1) privilege may issue amendments." });
+    }
+    if (amendForm.amendment_reason.trim().length < 5) {
+      return setAmendMsg({ type: "error", text: "ISO 17025 Cl. 7.8.8 requires a detailed Reason for Amendment (min 5 characters)." });
+    }
+    const { data: prof } = await supabase.from("user_profiles").select("esign_pin_hash").eq("id", userId).single();
+    const validPin = prof?.esign_pin_hash || session?.profile?.esign_pin_hash;
+    if (!validPin || amendForm.pin.trim() !== validPin) {
+      return setAmendMsg({ type: "error", text: "Invalid Technical Manager E-Sign PIN. Amendment blocked." });
+    }
+    setAmending(true);
+    const nextRev = (selectedReport.revision_number || 0) + 1;
+    const origId = selectedReport.ulr_number || selectedReport.blind_sample_code;
+    const baseId = origId.replace(/-R\d+$/i, "");
+    const newId = baseId + "-R" + nextRev;
+    const newBlind = selectedReport.blind_sample_code.replace(/-R\d+$/i, "") + "-R" + nextRev;
+    const approvedAt = new Date().toISOString();
+
+    const newHash = await computeSha256(JSON.stringify({
+      amended_from: origId,
+      new_identifier: newId,
+      client: amendForm.client_name.trim(),
+      address: amendForm.client_address.trim(),
+      reason: amendForm.amendment_reason.trim(),
+      results: selectedReport.test_results,
+      approved_by: userId,
+      approved_at: approvedAt,
+    }));
+
+    const { data: newSample, error: insErr } = await supabase.from("samples").insert({
+      organization_id: orgId,
+      client_id: selectedReport.client_id || null,
+      ulr_number: selectedReport.is_accredited_report ? newId : null,
+      blind_sample_code: newBlind,
+      client_name: amendForm.client_name.trim(),
+      client_address: amendForm.client_address.trim() || null,
+      sample_description: amendForm.sample_description.trim(),
+      batch_no: amendForm.batch_no.trim() || null,
+      tamper_seal_intact: selectedReport.tamper_seal_intact,
+      holding_time_valid: selectedReport.holding_time_valid,
+      is_accredited_report: selectedReport.is_accredited_report,
+      status: "LOCKED",
+      report_hash: newHash,
+      approved_by: userId,
+      approved_at: approvedAt,
+      revision_number: nextRev,
+      amended_from_ulr: origId,
+      amendment_reason: amendForm.amendment_reason.trim(),
+    }).select().single();
+
+    if (insErr || !newSample) {
+      setAmending(false);
+      return setAmendMsg({ type: "error", text: insErr?.message || "Failed to create Amended Report." });
+    }
+
+    if (selectedReport.test_results.length > 0) {
+      await supabase.from("test_results").insert(
+        selectedReport.test_results.map((tr) => ({
+          organization_id: orgId,
+          sample_id: newSample.id,
+          spec_id: tr.spec_id,
+          instrument_id: tr.instrument_id || null,
+          analyst_id: tr.analyst_id || null,
+          observed_value: tr.observed_value,
+          retest_value: tr.retest_value,
+          is_oos: Boolean(tr.is_oos),
+          capa_notes: tr.capa_notes || null,
+          status: "COMPLETED",
+        }))
+      );
+    }
+
+    await supabase.from("samples").update({ superseded_by_ulr: newId }).eq("id", selectedReport.id);
+    await supabase.from("audit_logs").insert({
+      organization_id: orgId,
+      user_id: userId,
+      table_name: "samples",
+      record_id: newSample.id,
+      action: "ESIGN_LOCK",
+      new_value: { amended_ulr: newId, supersedes: origId, reason: amendForm.amendment_reason.trim(), report_hash: newHash },
+      reason_for_change: "ISO 17025 Cl. 7.8.8 Amended Report " + newId + " issued (supersedes " + origId + "): " + amendForm.amendment_reason.trim(),
+    });
+
+    const { data: refreshed } = await supabase
+      .from("samples")
+      .select("id, client_id, ulr_number, blind_sample_code, client_name, client_address, sample_description, batch_no, tamper_seal_intact, holding_time_valid, is_accredited_report, status, report_hash, approved_at, revision_number, amended_from_ulr, amendment_reason, superseded_by_ulr, test_results(id, spec_id, instrument_id, analyst_id, observed_value, retest_value, is_oos, capa_notes, spec_masters(standard_code, parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))")
+      .eq("organization_id", orgId)
+      .eq("status", "LOCKED")
+      .order("approved_at", { ascending: false });
+
+    if (refreshed) {
+      const list = refreshed as unknown as LockedReport[];
+      setReports(list);
+      const created = list.find((x) => x.id === newSample.id);
+      if (created) setSelectedReport(created);
+    }
+    setAmending(false);
+    setShowAmendModal(false);
   };
 
   const handleCopyLink = (hash: string) => {
@@ -186,7 +339,50 @@ export default function StatutoryPortalPage() {
           {/* Right Printable COA Sheet */}
           {selectedReport && (
             <div className="lg:col-span-2 space-y-4">
+            {showAmendModal && React.createElement("form", { onSubmit: handleConfirmAmendment, className: "bg-amber-50 border-2 border-amber-400 rounded-xl p-5 space-y-3 print:hidden" },
+              React.createElement("div", { className: "flex items-center justify-between" },
+                React.createElement("div", { className: "text-sm font-bold text-amber-950" }, "Issue Amended Test Report (Revision R" + ((selectedReport.revision_number || 0) + 1) + ") — ISO/IEC 17025 Cl. 7.8.8"),
+                React.createElement("button", { type: "button", onClick: () => setShowAmendModal(false), className: "text-xs text-slate-600 hover:text-slate-900" }, "Close")
+              ),
+              React.createElement("p", { className: "text-xs text-amber-900" }, "Original report " + (selectedReport.ulr_number || selectedReport.blind_sample_code) + " remains immutable in the audit vault and will be marked SUPERSEDED."),
+              amendMsg && React.createElement("div", { className: "p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs" }, amendMsg.text),
+              React.createElement("div", { className: "grid grid-cols-1 md:grid-cols-2 gap-3" },
+                React.createElement("div", null,
+                  React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, "Client / Customer Name *"),
+                  React.createElement("input", { type: "text", required: true, value: amendForm.client_name, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setAmendForm({ ...amendForm, client_name: e.target.value }), className: "w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" })
+                ),
+                React.createElement("div", null,
+                  React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, "Batch / Lot Number"),
+                  React.createElement("input", { type: "text", value: amendForm.batch_no, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setAmendForm({ ...amendForm, batch_no: e.target.value }), className: "w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono" })
+                ),
+                React.createElement("div", { className: "md:col-span-2" },
+                  React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, "Client Address (Typo / Location Correction)"),
+                  React.createElement("input", { type: "text", value: amendForm.client_address, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setAmendForm({ ...amendForm, client_address: e.target.value }), className: "w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" })
+                ),
+                React.createElement("div", { className: "md:col-span-2" },
+                  React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, "Sample Description / Matrix *"),
+                  React.createElement("input", { type: "text", required: true, value: amendForm.sample_description, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setAmendForm({ ...amendForm, sample_description: e.target.value }), className: "w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs" })
+                ),
+                React.createElement("div", { className: "md:col-span-2" },
+                  React.createElement("label", { className: "block text-xs font-medium text-slate-700 mb-1" }, "Mandatory Reason for Amendment (ISO 17025 Cl. 7.8.8) *"),
+                  React.createElement("input", { type: "text", required: true, placeholder: "e.g. Corrected client plot address & GST details per sponsor request", value: amendForm.amendment_reason, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setAmendForm({ ...amendForm, amendment_reason: e.target.value }), className: "w-full rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs" })
+                )
+              ),
+              React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2 pt-1" },
+                React.createElement("input", { type: "password", maxLength: 6, required: true, placeholder: "TM E-Sign PIN *", value: amendForm.pin, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setAmendForm({ ...amendForm, pin: e.target.value }), className: "w-40 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono" }),
+                React.createElement("div", { className: "flex gap-2" },
+                  React.createElement("button", { type: "button", onClick: () => setShowAmendModal(false), className: "px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700" }, "Cancel"),
+                  React.createElement("button", { type: "submit", disabled: amending, className: "px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold" }, amending ? "E-Signing Revision..." : "E-Sign & Issue Revision R" + ((selectedReport.revision_number || 0) + 1))
+                )
+              )
+            )}
+
               <div className="flex flex-wrap items-center justify-end gap-2 print:hidden">
+                {canIssueAmendment && !selectedReport.superseded_by_ulr && React.createElement("button", {
+                  type: "button",
+                  onClick: openAmendModal,
+                  className: "inline-flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-2 rounded-lg shadow-sm"
+                }, React.createElement(FileText, { className: "w-3.5 h-3.5" }), "Issue Amended Report (R" + ((selectedReport.revision_number || 0) + 1) + ")")}
                 <button
                   type="button"
                   onClick={() => handleCopyLink(selectedReport.report_hash)}
@@ -236,6 +432,15 @@ export default function StatutoryPortalPage() {
                   </div>
                 </div>
 
+                
+                {selectedReport.superseded_by_ulr && React.createElement("div", { className: "p-3 bg-red-50 border-2 border-red-300 rounded text-xs font-bold text-red-900" },
+                  "SUPERSEDED REPORT NOTICE: This report has been superseded and replaced by Amended Report " + selectedReport.superseded_by_ulr + ". Do not use for regulatory submission."
+                )}
+                {selectedReport.amended_from_ulr && React.createElement("div", { className: "p-3 bg-blue-50 border border-blue-300 rounded text-xs text-blue-950 space-y-1" },
+                  React.createElement("div", { className: "font-bold" }, "AMENDED TEST REPORT (Revision R" + (selectedReport.revision_number || 1) + ") — Issued per ISO/IEC 17025:2017 Clause 7.8.8"),
+                  React.createElement("div", null, "This amended report supersedes and replaces Original Report " + selectedReport.amended_from_ulr + "."),
+                  React.createElement("div", null, React.createElement("strong", null, "Reason for Amendment: "), selectedReport.amendment_reason)
+                )}
                 {!selectedReport.is_accredited_report && (
                   <div className="p-2.5 bg-amber-50 border border-amber-300 rounded text-xs font-medium text-amber-900">
                     STATUTORY DISCLAIMER: Parameters in this report are outside the laboratory&apos;s NABL accredited scope. ULR is not applicable.

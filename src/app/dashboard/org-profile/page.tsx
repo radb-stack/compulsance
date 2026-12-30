@@ -25,6 +25,7 @@ const ALL_MODULES = [
   { key: "review", label: "TM Review" },
   { key: "portal", label: "COA Portal" },
   { key: "vault", label: "Audit Vault" },
+  { key: "amend_coa", label: "Amended COA (R1)" },
 ];
 type StaffMember = {
   id: string;
