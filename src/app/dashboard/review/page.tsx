@@ -281,7 +281,28 @@ export default function TmReviewPage() {
           No reports awaiting review. Submit a completed sample from Step 5 (Blind Testing Bench) first!
         </div>
       ) : (
-        paginatedSamples.map((sample) => {
+        Object.entries(
+          paginatedSamples.reduce((acc: Record<string, ReviewSample[]>, smp) => {
+            const bKey = (smp.batch_no && smp.batch_no.trim()) ? `Batch: ${smp.batch_no.trim()} — ${smp.client_name}` : `Single Sample (${smp.blind_sample_code}) — ${smp.client_name}`;
+            if (!acc[bKey]) acc[bKey] = [];
+            acc[bKey].push(smp);
+            return acc;
+          }, {})
+        ).map(([batchLabel, batchSamples]) => (
+          <div key={batchLabel} className="rounded-2xl border-2 border-slate-200/90 bg-slate-50/70 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <div className="text-xs font-bold text-slate-800 flex items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[11px]">
+                  {batchSamples[0].batch_no ? `Batch / Lot: ${batchSamples[0].batch_no}` : "No Batch #"}
+                </span>
+                <span>{batchSamples[0].client_name}</span>
+                <span className="text-slate-500 font-normal">({batchSamples[0].sample_description})</span>
+              </div>
+              <span className="text-[11px] font-semibold text-[#0D9488] bg-teal-50 border border-teal-200 px-2.5 py-0.5 rounded-full">
+                {batchSamples.length} Linked Report{batchSamples.length > 1 ? "s" : ""}
+              </span>
+            </div>
+            {batchSamples.map((sample) => {
           const archived6Mo = isOlderThan6Months(sample.approved_at || sample.created_at);
           if (archived6Mo) {
             return React.createElement("div", { key: sample.id, className: "bg-slate-50 rounded-xl border border-slate-200 p-5 flex flex-wrap items-center justify-between gap-4" },
@@ -418,7 +439,9 @@ export default function TmReviewPage() {
               </div>)}
             </div>
           );
-        })
+        })}
+          </div>
+        ))
       )}
     </div>
   );

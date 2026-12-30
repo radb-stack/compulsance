@@ -149,20 +149,36 @@ export default function StatutoryPortalPage() {
                   React.createElement("span", null, clientName),
                   React.createElement("span", { className: "text-[#0D9488]" }, clientReports.length + " COA" + (clientReports.length > 1 ? "s" : ""))
                 ),
-                clientReports.map((rep) => {
-                  const active = selectedReport?.id === rep.id;
-                  return React.createElement("div", {
-                    key: rep.id,
-                    onClick: () => setSelectedReport(rep),
-                    className: "p-3.5 rounded-xl border cursor-pointer transition bg-white " + (active ? "border-[#0D9488] ring-1 ring-[#0D9488]" : "border-slate-200 hover:border-slate-300")
-                  },
-                    React.createElement("div", { className: "font-mono text-xs font-bold text-[#0D9488]" }, rep.ulr_number || "NON-ACCREDITED COA"),
-                    React.createElement("div", { className: "text-xs font-medium text-slate-800 mt-0.5" }, rep.sample_description),
-                    React.createElement("div", { className: "mt-1.5" },
-                      React.createElement("span", { className: "px-2 py-0.5 text-[10px] rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200" }, "SHA-256 Verified")
-                    )
-                  );
-                })
+                Object.entries(
+                  clientReports.reduce((bAcc: Record<string, LockedReport[]>, rep) => {
+                    const bKey = rep.batch_no && rep.batch_no.trim() ? rep.batch_no.trim() : "Unbatched";
+                    if (!bAcc[bKey]) bAcc[bKey] = [];
+                    bAcc[bKey].push(rep);
+                    return bAcc;
+                  }, {})
+                ).map(([batchNo, batchReps]) =>
+                  React.createElement("div", { key: batchNo, className: "rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2" },
+                    React.createElement("div", { className: "flex items-center justify-between text-[11px] font-semibold text-slate-700 px-1" },
+                      React.createElement("span", { className: "font-mono" }, "Batch / Lot: " + batchNo),
+                      React.createElement("span", { className: "text-slate-500" }, batchReps.length + " report" + (batchReps.length > 1 ? "s" : ""))
+                    ),
+                    batchReps.map((rep) => {
+                      const active = selectedReport?.id === rep.id;
+                      return React.createElement("div", {
+                        key: rep.id,
+                        onClick: () => setSelectedReport(rep),
+                        className: "p-3 rounded-lg border cursor-pointer transition bg-white " + (active ? "border-[#0D9488] ring-1 ring-[#0D9488]" : "border-slate-200 hover:border-slate-300")
+                      },
+                        React.createElement("div", { className: "font-mono text-xs font-bold " + (rep.is_accredited_report ? "text-[#0D9488]" : "text-amber-700") }, rep.ulr_number || "NON-ACCREDITED COA"),
+                        React.createElement("div", { className: "text-xs font-medium text-slate-800 mt-0.5" }, rep.sample_description),
+                        React.createElement("div", { className: "mt-1.5 flex items-center justify-between" },
+                          React.createElement("span", { className: "px-2 py-0.5 text-[10px] rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200" }, "SHA-256 Verified"),
+                          React.createElement("span", { className: "font-mono text-[10px] text-slate-400" }, rep.blind_sample_code)
+                        )
+                      );
+                    })
+                  )
+                )
               )
             )
           )}
