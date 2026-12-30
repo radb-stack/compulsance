@@ -380,6 +380,13 @@ export default function BlindBenchPage() {
       return;
     }
     const fileCount = Array.isArray(sampleRows[0]?.samples?.raw_data_files) ? sampleRows[0].samples.raw_data_files!.length : 0;
+    if (fileCount === 0) {
+      setMessage({
+        type: "error",
+        text: "ISO 17025 ALCOA++ Required: Upload at least 1 Raw Data / Worksheet file before submitting to Technical Manager.",
+      });
+      return;
+    }
     setAnalystPinInput("");
     setSubmitModal({ sampleId, blindCode, fileCount, testCount: sampleRows.length });
   };
@@ -565,7 +572,8 @@ export default function BlindBenchPage() {
           const sampleRows = rows.filter((r) => r.sample_id === sampleId);
           const sampleInfo = sampleRows[0].samples;
           const completedCount = sampleRows.filter((r) => r.status === "COMPLETED").length;
-          const allCompleted = completedCount === sampleRows.length;
+          const hasRawFiles = Array.isArray(sampleInfo.raw_data_files) && sampleInfo.raw_data_files.length > 0;
+          const allCompleted = completedCount === sampleRows.length && hasRawFiles;
 
           return (
             <div key={sampleId} className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
@@ -606,7 +614,7 @@ export default function BlindBenchPage() {
                   <button
                     type="button"
                     disabled={!allCompleted}
-                    title={!allCompleted ? "Complete and record all parameters before submitting to Technical Manager" : "Submit to Technical Manager"}
+                    title={!allCompleted ? "Complete all parameters AND upload at least 1 Raw Data / Worksheet file before submitting to Technical Manager" : "Submit to Technical Manager"}
                     onClick={() => handleSubmitSampleToTM(sampleId, sampleInfo.blind_sample_code)}
                     className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium px-4 py-2 rounded-lg"
                   >
@@ -630,9 +638,9 @@ export default function BlindBenchPage() {
                 const canEditFiles = sampleInfo.status === "IN_TESTING" || sampleInfo.status === "OOS_CAPA";
                 return React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3.5 py-2.5 rounded-lg border border-slate-200 text-xs" },
                   React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
-                    React.createElement("span", { className: "font-semibold text-slate-700" }, "Raw Data / Worksheets (" + files.length + "):"),
+                    React.createElement("span", { className: "font-semibold " + (files.length === 0 ? "text-red-700" : "text-slate-700") }, "Raw Data / Worksheets * (" + files.length + "):"),
                     files.length === 0
-                      ? React.createElement("span", { className: "text-slate-400" }, "No raw data files attached yet")
+                      ? React.createElement("span", { className: "text-red-600 font-medium" }, "Required — attach at least 1 raw worksheet / instrument printout to unlock TM submission")
                       : files.map((f, idx) =>
                           React.createElement("span", { key: idx, className: "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-slate-300 text-slate-800" },
                             React.createElement("a", { href: f.url, target: "_blank", rel: "noreferrer", className: "text-[#0D9488] hover:underline font-medium max-w-[180px] truncate" }, f.name),

@@ -540,6 +540,33 @@ export default function TmReviewPage() {
                 )}
               </div>
 
+                            {Array.isArray(sample.raw_data_files) && sample.raw_data_files.length > 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-teal-50/70 border border-teal-200 rounded-lg px-3.5 py-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-slate-800">
+                      Analyst Raw Data / Worksheets ({sample.raw_data_files.length}):
+                    </span>
+                    {sample.raw_data_files.map((f, idx) => (
+                      <a
+                        key={idx}
+                        href={f.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-teal-300 text-[#0D9488] hover:bg-teal-600 hover:text-white transition font-semibold shadow-xs"
+                        title={`Uploaded by ${f.uploaded_by || "Analyst"} on ${f.uploaded_at ? new Date(f.uploaded_at).toLocaleString() : ""}`}
+                      >
+                        📄 {f.name} ↗
+                      </a>
+                    ))}
+                  </div>
+                  <span className="text-[11px] text-slate-500">Click file to inspect before E-Sign</span>
+                </div>
+              ) : (
+                <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-[11px] text-slate-500">
+                  Analyst Raw Data / Worksheets: None attached
+                </div>
+              )}
+
               {isExpanded && (<div className="overflow-x-auto pt-2">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
