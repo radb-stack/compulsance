@@ -68,7 +68,7 @@ export default function TmReviewPage() {
   const [signingId, setSigningId] = useState<string | null>(null);
   const [orgStaffCount, setOrgStaffCount] = useState<number>(1);
   const [submitterMap, setSubmitterMap] = useState<Record<string, { name: string; at: string }>>({});
-  const [statusTab, setStatusTab] = useState<"PENDING" | "LOCKED" | "ALL">("PENDING");
+  const [showSigned, setShowSigned] = useState(false);
   const [clientFilter, setClientFilter] = useState("");
   const [batchSearch, setBatchSearch] = useState("");
   const [scopeFilter, setScopeFilter] = useState<"ALL" | "ACCREDITED" | "NON_ACCREDITED">("ALL");
@@ -88,7 +88,7 @@ export default function TmReviewPage() {
         "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, raw_data_files, test_results(id, analyst_id, observed_value, retest_value, is_oos, capa_notes, spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
       )
       .eq("organization_id", orgId)
-      .in("status", ["UNDER_REVIEW", "LOCKED"])
+      .in("status", showSigned ? ["UNDER_REVIEW", "LOCKED"] : ["UNDER_REVIEW"])
       .order("created_at", { ascending: false });
 
     if (data) setSamples(data as unknown as ReviewSample[]);
@@ -133,7 +133,7 @@ export default function TmReviewPage() {
 
   useEffect(() => {
     loadReviewQueue();
-  }, [orgId]);
+  }, [orgId, showSigned]);
 
   const computeSha256 = async (payload: string) => {
     const encoder = new TextEncoder();
@@ -247,15 +247,11 @@ export default function TmReviewPage() {
     });
   };
 
-  const pendingCount = samples.filter((s) => s.status === "UNDER_REVIEW").length;
-  const lockedCount = samples.filter((s) => s.status === "LOCKED").length;
-
   const filteredSamples = samples.filter((s) => {
-    if (statusTab === "PENDING" && s.status !== "UNDER_REVIEW") return false;
-    if (statusTab === "LOCKED" && s.status !== "LOCKED") return false;
+    if (!showSigned && s.status !== "UNDER_REVIEW") return false;
     if (scopeFilter === "ACCREDITED" && !s.is_accredited_report) return false;
     if (scopeFilter === "NON_ACCREDITED" && s.is_accredited_report) return false;
-    if (clientFilter && !s.client_name.toLowerCase().includes(clientFilter.toLowerCase())) return false;
+    if (clientFilter && s.client_name !== clientFilter) return false;
     if (batchSearch) {
       const q = batchSearch.toLowerCase();
       const hay = `${s.batch_no || ""} ${s.ulr_number || ""} ${s.blind_sample_code} ${s.sample_description}`.toLowerCase();
@@ -312,22 +308,18 @@ export default function TmReviewPage() {
 
       {React.createElement("div", { className: "bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3" },
         React.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3" },
-          React.createElement("div", { className: "flex flex-wrap items-center gap-1.5" },
-            ([
-              { key: "PENDING", label: `Pending TM Approval (${pendingCount})` },
-              { key: "LOCKED", label: `Signed & Locked (${lockedCount})` },
-              { key: "ALL", label: `All Reports (${samples.length})` },
-            ] as const).map((t) =>
-              React.createElement("button", {
-                key: t.key,
-                type: "button",
-                onClick: () => { setStatusTab(t.key); setPage(1); },
-                className: "px-3.5 py-1.5 rounded-lg text-xs font-semibold border transition " + (
-                  statusTab === t.key
-                    ? "bg-[#0D9488] text-white border-[#0D9488] shadow-sm"
-                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                )
-              }, t.label)
+          React.createElement("div", { className: "flex items-center gap-3" },
+            React.createElement("span", { className: "text-xs font-bold text-slate-800" },
+              showSigned ? `Showing Pending + Signed Records (${filteredSamples.length})` : `Open Queue — Pending TM Approval (${filteredSamples.length})`
+            ),
+            React.createElement("label", { className: "inline-flex items-center gap-2 cursor-pointer bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-100" },
+              React.createElement("input", {
+                type: "checkbox",
+                checked: showSigned,
+                onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setShowSigned(e.target.checked); setPage(1); },
+                className: "rounded border-slate-300 text-[#0D9488]"
+              }),
+              "Show Signed & Locked Records"
             )
           ),
           React.createElement("div", { className: "flex items-center gap-2 text-xs text-slate-600" },
@@ -340,9 +332,15 @@ export default function TmReviewPage() {
         React.createElement("div", { className: "flex flex-wrap items-end gap-2.5" },
           React.createElement("div", null,
             React.createElement("label", { className: "block text-[11px] font-medium text-slate-600 mb-1" }, "Client Name"),
-            React.createElement("input", { type: "text", list: "tm-client-list", placeholder: "All or search client...", value: clientFilter, onChange: (e: React.ChangeEvent<HTMLInputElement>) => { setClientFilter(e.target.value); setPage(1); }, className: "rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-44" }),
-            React.createElement("datalist", { id: "tm-client-list" },
-              Array.from(new Set(samples.map((x) => x.client_name))).map((cn) => React.createElement("option", { key: cn, value: cn }))
+            React.createElement("select", {
+              value: clientFilter,
+              onChange: (e: React.ChangeEvent<HTMLSelectElement>) => { setClientFilter(e.target.value); setPage(1); },
+              className: "rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white min-w-[175px]"
+            },
+              React.createElement("option", { value: "" }, "All Clients (" + Array.from(new Set(samples.map((x) => x.client_name))).length + ")"),
+              Array.from(new Set(samples.map((x) => x.client_name))).sort().map((cn) =>
+                React.createElement("option", { key: cn, value: cn }, cn + " (" + samples.filter((x) => x.client_name === cn).length + ")")
+              )
             )
           ),
           React.createElement("div", null,
@@ -374,7 +372,7 @@ export default function TmReviewPage() {
         <div className="p-8 text-center text-slate-500">Loading Technical Manager review queue...</div>
       ) : filteredSamples.length === 0 ? (
         <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-500 text-sm">
-          {statusTab === "PENDING" ? "All caught up! Zero open reports awaiting Technical Manager approval." : "No reports match your current filter selection."}
+          {!showSigned ? "All caught up! Zero open reports awaiting Technical Manager approval." : "No reports match your current filter selection."}
         </div>
       ) : (
         paginatedGroups.map(([batchLabel, batchSamples]) => (
