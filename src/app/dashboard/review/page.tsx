@@ -169,7 +169,7 @@ export default function TmReviewPage() {
         "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, raw_data_files, test_results(id, analyst_id, observed_value, retest_value, is_oos, capa_notes, instruments(instrument_code, name, calibration_due_date, status), spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
       )
       .eq("organization_id", orgId)
-      .in("status", showSigned ? ["UNDER_REVIEW", "LOCKED"] : ["UNDER_REVIEW"])
+      .in("status", ["UNDER_REVIEW", "LOCKED"])
       .order("created_at", { ascending: false });
 
     if (qError) {
@@ -374,8 +374,10 @@ export default function TmReviewPage() {
     });
   };
 
+  const activeBatchNos = new Set(samples.filter((s) => s.status === "UNDER_REVIEW" && s.batch_no).map((s) => s.batch_no as string));
   const filteredSamples = samples.filter((s) => {
-    if (!showSigned && s.status !== "UNDER_REVIEW") return false;
+    const isTwinOfActiveBatch = Boolean(s.batch_no && activeBatchNos.has(s.batch_no));
+    if (!showSigned && s.status !== "UNDER_REVIEW" && !isTwinOfActiveBatch) return false;
     if (scopeFilter === "ACCREDITED" && !s.is_accredited_report) return false;
     if (scopeFilter === "NON_ACCREDITED" && s.is_accredited_report) return false;
     if (clientFilter && s.client_name !== clientFilter) return false;
