@@ -722,7 +722,7 @@ export default function BlindBenchPage() {
                         <div>
                           <span
                             className={`inline-block px-2.5 py-1 rounded text-xs font-semibold ${
-                              expired
+                              expired && row.status === "OOS_HOLD"
                                 ? "bg-red-100 text-red-700"
                                 : isOos
                                 ? "bg-amber-100 text-amber-800"
@@ -731,7 +731,7 @@ export default function BlindBenchPage() {
                                 : "bg-slate-200 text-slate-700"
                             }`}
                           >
-                            {expired && row.status === "OOS_HOLD" ? "CALIBRATION EXPIRED — NC HOLD" : expired ? "EXPIRED INST. SELECTED" : isOos ? "OOS BREACH" : row.status}
+                            {expired && row.status === "OOS_HOLD" ? "CALIBRATION EXPIRED — NC HOLD" : isOos ? "OOS BREACH" : row.status}
                           </span>
                         </div>
 
