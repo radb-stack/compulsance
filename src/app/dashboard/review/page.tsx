@@ -73,86 +73,12 @@ export default function TmReviewPage() {
   const [loading, setLoading] = useState(true);
   const [signingId, setSigningId] = useState<string | null>(null);
   const [pushbackSampleId, setPushbackSampleId] = useState<string | null>(null);
-  const [pushbackCategory, setPushbackCategory] = useState<"OOT" | "OOE" | "DEVIATION" | "NC">("NC");
-  const [pushbackReason, setPushbackReason] = useState("");
-  const [pushingBack, setPushingBack] = useState(false);
-  const [dispSampleId, setDispSampleId] = useState<string | null>(null);
-  const [dispAction, setDispAction] = useState<"SUBCONTRACTED" | "CANCELLED_NC">("SUBCONTRACTED");
-  const [dispNotes, setDispNotes] = useState("");
-  const [dispPin, setDispPin] = useState("");
+  
 
-  const handleConfirmExceptionDisposition = async (sample: ReviewSample) => {
-    if (!orgId || !userId) return;
-    if (dispNotes.trim().length < 5) {
-      return setMessage({ type: "error", text: "ISO 17025 Cl. 7.10 requires detailed disposition notes (e.g. Partner NABL Lab name or client notification details)." });
-    }
-    const { data: prof } = await supabase.from("user_profiles").select("esign_pin_hash").eq("id", userId).single();
-    const validPin = prof?.esign_pin_hash || session?.profile?.esign_pin_hash;
-    if (!validPin || dispPin.trim() !== validPin) {
-      return setMessage({ type: "error", text: "Invalid Technical Manager E-Sign PIN." });
-    }
-    setPushingBack(true);
-    const { error } = await supabase.from("samples").update({ status: dispAction }).eq("id", sample.id);
-    if (error) {
-      setMessage({ type: "error", text: error.message });
-    } else {
-      const label = dispAction === "SUBCONTRACTED" ? "Subcontracted to Partner NABL Lab" : "Closed with Nonconforming Work Exception (Cancelled)";
-      await supabase.from("audit_logs").insert({
-        organization_id: orgId,
-        user_id: userId,
-        table_name: "samples",
-        record_id: sample.id,
-        action: "UPDATE",
-        new_value: { status: dispAction, disposition: label, notes: dispNotes.trim() },
-        reason_for_change: `${label} for ${sample.ulr_number || sample.blind_sample_code}: ${dispNotes.trim()}`,
-      });
-      setMessage({ type: "success", text: `${sample.blind_sample_code} closed as "${label}" and logged in Audit Vault.` });
-      setDispSampleId(null);
-      setDispNotes("");
-      setDispPin("");
-      loadReviewQueue();
-    }
-    setPushingBack(false);
-  };
-
-  const handleConfirmPushback = async (sample: ReviewSample) => {
-    if (!orgId || !userId) return;
-    if (pushbackReason.trim().length < 5) {
-      return setMessage({ type: "error", text: "ISO 17025 Cl. 7.10 requires a clear Pushback / Nonconforming Work reason (min 5 characters)." });
-    }
-    setPushingBack(true);
-    if (sample.batch_no) {
-      setRecentPushbackBatchNos((prev) => Array.from(new Set([...prev, sample.batch_no as string])));
-    }
-    const { error } = await supabase.from("samples").update({ status: "IN_TESTING" }).eq("id", sample.id);
-    if (error) {
-      setMessage({ type: "error", text: error.message });
-    } else {
-      await supabase.from("audit_logs").insert({
-        organization_id: orgId,
-        user_id: userId,
-        table_name: "samples",
-        record_id: sample.id,
-        action: "UPDATE",
-        new_value: { status: "IN_TESTING", quality_category: pushbackCategory, pushback_reason: `[${pushbackCategory}] ${pushbackReason.trim()}`, report_type: sample.is_accredited_report ? "ACCREDITED" : "NON_ACCREDITED" },
-        reason_for_change: `TM Pushback to Bench [${pushbackCategory}] for ${sample.ulr_number || sample.blind_sample_code}: ${pushbackReason.trim()}`,
-      });
-      const siblings = (sample.batch_no ? batchSiblingMap[sample.batch_no] || [] : []).filter((x) => x.code !== sample.blind_sample_code);
-      const sibNote = siblings.length > 0 ? ` | Sibling ${siblings.map((x) => `${x.code} (${x.accredited ? "Acc" : "Non-Acc"}): ${x.status}`).join(", ")}` : "";
-      setMessage({
-        type: "success",
-        text: `Sent ${sample.blind_sample_code} (${sample.is_accredited_report ? "Accredited" : "Non-Accredited"}) back to Blind Testing Bench [${pushbackCategory}].${sibNote}`,
-      });
-      setPushbackSampleId(null);
-      setPushbackReason("");
-      loadReviewQueue();
-    }
-    setPushingBack(false);
-  };
   const [orgStaffCount, setOrgStaffCount] = useState<number>(1);
   const [submitterMap, setSubmitterMap] = useState<Record<string, { name: string; at: string }>>({});
   const [batchSiblingMap, setBatchSiblingMap] = useState<Record<string, { code: string; status: string; accredited: boolean }[]>>({});
-  const [recentPushbackBatchNos, setRecentPushbackBatchNos] = useState<string[]>([]);
+  
   const [showSigned, setShowSigned] = useState(false);
   const [clientFilter, setClientFilter] = useState("");
   const [batchSearch, setBatchSearch] = useState("");
@@ -173,7 +99,7 @@ export default function TmReviewPage() {
         "id, ulr_number, blind_sample_code, client_name, sample_description, batch_no, is_accredited_report, status, report_hash, approved_at, created_at, raw_data_files, test_results(id, analyst_id, observed_value, retest_value, is_oos, capa_notes, instruments(instrument_code, name, calibration_due_date, status), spec_masters(parameter_name, unit, min_limit, max_limit, measurement_uncertainty, test_method))"
       )
       .eq("organization_id", orgId)
-      .in("status", ["IN_TESTING", "OOS_CAPA", "UNDER_REVIEW", "LOCKED"])
+      .in("status", showSigned ? ["UNDER_REVIEW", "LOCKED"] : ["UNDER_REVIEW"])
       .order("created_at", { ascending: false });
 
     if (qError) {
@@ -378,17 +304,8 @@ export default function TmReviewPage() {
     });
   };
 
-  const activeBatchNos = new Set([
-    ...samples.filter((s) => s.status === "UNDER_REVIEW" && s.batch_no).map((s) => s.batch_no as string),
-    ...recentPushbackBatchNos,
-  ]);
   const filteredSamples = samples.filter((s) => {
-    const isTwinOfActiveBatch = Boolean(s.batch_no && activeBatchNos.has(s.batch_no));
-    if (showSigned) {
-      if (s.status !== "UNDER_REVIEW" && s.status !== "LOCKED" && !isTwinOfActiveBatch) return false;
-    } else {
-      if (s.status !== "UNDER_REVIEW" && !isTwinOfActiveBatch) return false;
-    }
+    if (!showSigned && s.status !== "UNDER_REVIEW") return false;
     if (scopeFilter === "ACCREDITED" && !s.is_accredited_report) return false;
     if (scopeFilter === "NON_ACCREDITED" && s.is_accredited_report) return false;
     if (clientFilter && s.client_name !== clientFilter) return false;
@@ -577,7 +494,7 @@ export default function TmReviewPage() {
                           : "bg-amber-100 text-amber-800 border border-amber-200"
                       }`}
                     >
-                      {isLocked ? "LOCKED & E-SIGNED" : sample.status === "UNDER_REVIEW" ? "PENDING TM APPROVAL" : "ON BENCH (" + sample.status + ")"}
+                      {isLocked ? "LOCKED & E-SIGNED" : "PENDING TM APPROVAL"}
                     </span>
                   </div>
                   <p className="text-xs text-slate-700 mt-1 flex flex-wrap items-center gap-2">
@@ -595,29 +512,8 @@ export default function TmReviewPage() {
                   </p>
                 </div>
 
-                {sample.status === "UNDER_REVIEW" ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPushbackSampleId(pushbackSampleId === sample.id ? null : sample.id);
-                        setPushbackReason("");
-                      }}
-                      className="inline-flex items-center gap-1.5 border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold px-3 py-2 rounded-lg"
-                    >
-                      Send Back to Bench
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDispSampleId(dispSampleId === sample.id ? null : sample.id);
-                        setDispNotes("");
-                        setDispPin("");
-                      }}
-                      className="inline-flex items-center gap-1.5 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold px-3 py-2 rounded-lg"
-                    >
-                      Close with Exception / Subcontract
-                    </button>
+                {!isLocked ? (
+                  <div className="flex items-center gap-2">
                     <div className="relative">
                       <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
                       <input
@@ -662,83 +558,7 @@ export default function TmReviewPage() {
                 )}
               </div>
 
-                                          {dispSampleId === sample.id && !isLocked && React.createElement("div", { className: "p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5" },
-                React.createElement("div", { className: "text-xs font-bold text-amber-950" },
-                  "ISO/IEC 17025 Cl. 7.10 Exception Disposition — " + sample.blind_sample_code + " (No ULR COA will be issued)"
-                ),
-                React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
-                  React.createElement("select", {
-                    value: dispAction,
-                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setDispAction(e.target.value as "SUBCONTRACTED" | "CANCELLED_NC"),
-                    className: "rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
-                  },
-                    React.createElement("option", { value: "SUBCONTRACTED" }, "Outsource / Subcontract to Partner NABL Lab"),
-                    React.createElement("option", { value: "CANCELLED_NC" }, "Close Batch with Exception (Cancel & Notify Client)")
-                  ),
-                  React.createElement("input", {
-                    type: "text",
-                    placeholder: "Enter Partner NABL Lab Cert # or Client Notification / Root Cause notes...",
-                    value: dispNotes,
-                    onChange: (e: React.ChangeEvent<HTMLInputElement>) => setDispNotes(e.target.value),
-                    className: "flex-1 min-w-[240px] rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs"
-                  }),
-                  React.createElement("input", {
-                    type: "password",
-                    maxLength: 6,
-                    placeholder: "TM PIN *",
-                    value: dispPin,
-                    onChange: (e: React.ChangeEvent<HTMLInputElement>) => setDispPin(e.target.value),
-                    className: "w-28 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-mono"
-                  }),
-                  React.createElement("button", {
-                    type: "button",
-                    disabled: pushingBack,
-                    onClick: () => handleConfirmExceptionDisposition(sample),
-                    className: "px-3.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold"
-                  }, pushingBack ? "Closing..." : "Confirm & Close"),
-                  React.createElement("button", {
-                    type: "button",
-                    onClick: () => setDispSampleId(null),
-                    className: "px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700"
-                  }, "Cancel")
-                )
-              )}
-
-              {pushbackSampleId === sample.id && !isLocked && React.createElement("div", { className: "p-3.5 rounded-xl bg-red-50 border border-red-300 space-y-2.5" },
-                React.createElement("div", { className: "text-xs font-bold text-red-900" },
-                  "Quality Pushback to Bench (ISO 17025 Cl. 7.10) — " + (sample.is_accredited_report ? "Accredited Report" : "Non-Accredited Report") + " (" + sample.blind_sample_code + ")"
-                ),
-                React.createElement("div", { className: "flex flex-wrap items-center gap-2" },
-                  React.createElement("select", {
-                    value: pushbackCategory,
-                    onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setPushbackCategory(e.target.value as "OOT" | "OOE" | "DEVIATION" | "NC"),
-                    className: "rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-xs font-bold text-red-900"
-                  },
-                    React.createElement("option", { value: "NC" }, "Non-Conformance (NC)"),
-                    React.createElement("option", { value: "OOT" }, "Out-of-Trend (OOT)"),
-                    React.createElement("option", { value: "OOE" }, "Out-of-Expectation (OOE)"),
-                    React.createElement("option", { value: "DEVIATION" }, "Method / SOP Deviation")
-                  ),
-                  React.createElement("input", {
-                    type: "text",
-                    placeholder: "Enter mandatory reason for Analyst correction (e.g. Dilution factor mismatch on raw worksheet)...",
-                    value: pushbackReason,
-                    onChange: (e: React.ChangeEvent<HTMLInputElement>) => setPushbackReason(e.target.value),
-                    className: "flex-1 min-w-[240px] rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs"
-                  }),
-                  React.createElement("button", {
-                    type: "button",
-                    disabled: pushingBack,
-                    onClick: () => handleConfirmPushback(sample),
-                    className: "px-3.5 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-semibold"
-                  }, pushingBack ? "Sending Back..." : "Confirm Pushback to Bench"),
-                  React.createElement("button", {
-                    type: "button",
-                    onClick: () => setPushbackSampleId(null),
-                    className: "px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700"
-                  }, "Cancel")
-                )
-              )}
+                                          
 
               {Array.isArray(sample.raw_data_files) && sample.raw_data_files.length > 0 ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-teal-50/70 border border-teal-200 rounded-lg px-3.5 py-2.5 text-xs">
