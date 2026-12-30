@@ -731,19 +731,19 @@ export default function BlindBenchPage() {
                                 : "bg-slate-200 text-slate-700"
                             }`}
                           >
-                            {expired ? "CALIBRATION EXPIRED" : isOos ? "OOS BREACH" : row.status}
+                            {expired && row.status === "OOS_HOLD" ? "CALIBRATION EXPIRED — NC HOLD" : expired ? "EXPIRED INST. SELECTED" : isOos ? "OOS BREACH" : row.status}
                           </span>
                         </div>
 
                         <div className="text-right">
                           <button
                             type="button"
-                            disabled={expired}
+                            disabled={expired && row.status === "OOS_HOLD"}
                             onClick={() => handleSaveResult(row)}
-                            className="inline-flex items-center gap-1.5 bg-[#0D9488] hover:bg-[#0f766e] text-white text-xs font-medium px-3.5 py-2 rounded-lg disabled:bg-red-300 disabled:cursor-not-allowed"
+                            className="inline-flex items-center gap-1.5 bg-[#0D9488] hover:bg-[#0f766e] text-white text-xs font-medium px-3.5 py-2 rounded-lg disabled:bg-red-500 disabled:cursor-not-allowed"
                           >
-                            {expired ? <Lock className="w-3.5 h-3.5" /> : null}
-                            {expired ? "Locked" : "Record"}
+                            {expired && row.status === "OOS_HOLD" ? <Lock className="w-3.5 h-3.5" /> : null}
+                            {expired && row.status === "OOS_HOLD" ? "Locked (NC Hold)" : "Record"}
                           </button>
                         </div>
                       </div>
