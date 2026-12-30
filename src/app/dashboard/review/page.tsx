@@ -67,6 +67,7 @@ export default function TmReviewPage() {
   const [loading, setLoading] = useState(true);
   const [signingId, setSigningId] = useState<string | null>(null);
   const [orgStaffCount, setOrgStaffCount] = useState<number>(1);
+  const [submitterMap, setSubmitterMap] = useState<Record<string, { name: string; at: string }>>({});
   const [clientFilter, setClientFilter] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -88,6 +89,40 @@ export default function TmReviewPage() {
       .order("created_at", { ascending: false });
 
     if (data) setSamples(data as unknown as ReviewSample[]);
+
+    const [{ data: staffRows }, { data: subLogs }] = await Promise.all([
+      supabase.from("user_profiles").select("id, emp_id, full_name").eq("organization_id", orgId),
+      supabase
+        .from("audit_logs")
+        .select("record_id, user_id, created_at, new_value")
+        .eq("organization_id", orgId)
+        .eq("table_name", "samples")
+        .order("created_at", { ascending: false })
+        .limit(300),
+    ]);
+    const uLookup: Record<string, string> = {};
+    (staffRows || []).forEach((u: { id: string; emp_id?: string | null; full_name: string }) => {
+      uLookup[u.id] = u.emp_id ? `${u.full_name} (${u.emp_id})` : u.full_name;
+    });
+    const sMap: Record<string, { name: string; at: string }> = {};
+    (subLogs || []).forEach((lg: { record_id: string; user_id: string | null; created_at: string; new_value?: { status?: string } | null }) => {
+      if (lg.new_value?.status === "UNDER_REVIEW" && !sMap[lg.record_id]) {
+        sMap[lg.record_id] = {
+          name: (lg.user_id && uLookup[lg.user_id]) || "Analyst",
+          at: new Date(lg.created_at).toLocaleString(),
+        };
+      }
+    });
+    (data || []).forEach((smp: any) => {
+      if (!sMap[smp.id]) {
+        const aid = smp.test_results?.find((t: any) => t.analyst_id)?.analyst_id;
+        if (aid && uLookup[aid]) {
+          sMap[smp.id] = { name: uLookup[aid], at: smp.created_at ? new Date(smp.created_at).toLocaleString() : "—" };
+        }
+      }
+    });
+    setSubmitterMap(sMap);
+
     const { count } = await supabase.from("user_profiles").select("id", { count: "exact", head: true }).eq("organization_id", orgId).eq("is_active", true);
     if (typeof count === "number") setOrgStaffCount(count);
     setLoading(false);
@@ -343,7 +378,7 @@ export default function TmReviewPage() {
                   <p className="text-xs text-slate-700 mt-1 flex flex-wrap items-center gap-2">
                     <span>Client: <span className="font-semibold">{sample.client_name}</span></span>
                     <span>• Matrix: {sample.sample_description}</span>
-                    <span>• <span className="font-semibold text-slate-900">{sample.test_results.length} Tests</span></span>
+                    <span>• <span className="font-semibold text-slate-900">{sample.test_results.length} Tests{submitterMap[sample.id] ? ` • Submitted by ${submitterMap[sample.id].name} • ${submitterMap[sample.id].at}` : ""}</span></span>
                     {oosCount > 0 && <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-700">{oosCount} OOS</span>}
                     <button
                       type="button"
